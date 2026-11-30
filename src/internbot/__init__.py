@@ -1,0 +1,1 @@
+"""Internship search & application assistant."""

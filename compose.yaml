@@ -1,0 +1,36 @@
+# Dockge stack "internbot". Secrets go in .env next to this file (Dockge's env editor).
+services:
+  ts:
+    image: tailscale/tailscale:latest
+    hostname: internships
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}          # only needed until ./ts-state exists
+      TS_HOSTNAME: internships             # -> http://internships on your tailnet (Phase 2)
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+    volumes:
+      - ./ts-state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      args:
+        UID: ${PUID:-1000}
+        GID: ${PGID:-1000}
+    image: internbot:local
+    network_mode: service:ts               # shares the sidecar's tailnet identity
+    depends_on:
+      - ts
+    environment:
+      TZ: ${TZ:-America/Los_Angeles}
+      INTERNBOT_RUN_AT: ${INTERNBOT_RUN_AT:-07:00}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:?run `claude setup-token` and put it in .env}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

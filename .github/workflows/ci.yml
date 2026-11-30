@@ -1,0 +1,23 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run pytest -q
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t internbot:ci .
+      - name: smoke
+        run: |
+          docker run --rm internbot:ci claude --version
+          mkdir -m 777 ci-data
+          docker run --rm -v "$PWD/ci-data:/data" internbot:ci sh -c \
+            "internbot init && internbot validate"

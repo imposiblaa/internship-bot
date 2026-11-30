@@ -1,0 +1,58 @@
+# Copy to data/interests.yaml. Starter draft from PLAN.md section 4. Edit freely.
+version: 1
+
+core:
+  - name: embedded-firmware
+    keywords: [embedded, firmware, microcontroller, MCU, RTOS, bare metal, ARM, STM32, ESP32, device driver]
+  - name: fpga-digital-design
+    keywords: [FPGA, Verilog, SystemVerilog, VHDL, RTL, digital design, ASIC, HDL, synthesis]
+  - name: hardware-test-validation
+    keywords: [hardware test, validation, verification, bring-up, test engineer, lab, oscilloscope]
+  - name: linux-systems
+    keywords: [Linux, kernel, systems software, C, C++, Rust, operating systems]
+
+stretch:
+  - name: it-infra-networking
+    keywords: [networking, infrastructure, sysadmin, IT, network engineer, datacenter]
+  - name: controls
+    keywords: [controls, control systems, robotics, PID, MATLAB, Simulink]
+  - name: audio-dsp
+    keywords: [audio, DSP, signal processing, acoustics]
+
+nice_to_have: [PCB, KiCad, Altium, Python, mixed-signal]
+
+deal_breakers:
+  title_terms: [senior, staff, principal, manager, "new grad", "full time", phd]
+  degree_levels: [masters, phd, mba]
+  locations_excluded: []
+  companies_excluded: []
+  # Simplify categories: Software, Hardware, AI/ML/Data, Product, Quant
+  categories_excluded: [Product, Quant, Product Management, Quantitative Finance]
+  drop_no_sponsorship_if_needed: true
+
+locations:
+  preferred: [Seattle, Redmond, Bellevue, Remote]
+  allow_remote: true
+
+seasons:
+  - {term: summer, year: 2027}
+
+scoring:
+  min_fit_score: 60
+  stretch_min: 40
+  near_miss_samples_per_week: 3
+  max_postings_per_run: 150    # cap on Claude calls per daily run
+  concurrency: 3
+  model: haiku                 # cheap and plenty for scoring; null = CLI default
+  research_depth_default: light
+
+# Company career boards. slug = the board name in the ATS URL, e.g.
+#   boards.greenhouse.io/<slug>, jobs.lever.co/<slug>, jobs.ashbyhq.com/<slug>
+watchlist: []
+#  - {company: Example Co, ats: greenhouse, slug: exampleco}
+
+sources:
+  simplify:
+    enabled: true
+    repo: SimplifyJobs/Summer2027-Internships
+    branch: dev

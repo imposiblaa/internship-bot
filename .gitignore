@@ -1,0 +1,11 @@
+# Personal data lives in ./data (its own private git repo), never in this one.
+data/
+.env
+*.db
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Tailscale sidecar state
+ts-state/

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PostingScore",
+  "description": "Output of `claude -p --json-schema` for one posting. At run time, matched_interests.items gets an `enum` of the interest names from interests.yaml. The lane (strong/stretch/skip) is NOT asked of Claude: code derives it from score and the thresholds in interests.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "score",
+    "matched_interests",
+    "eligibility_flags",
+    "reason"
+  ],
+  "properties": {
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "matched_interests": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "maxItems": 10
+    },
+    "eligibility_flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80
+      },
+      "maxItems": 8
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  }
+}

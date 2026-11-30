@@ -1,0 +1,219 @@
+"""SQLite tracker (tracker.db).
+
+Posting lifecycle (`stage`):
+  new -> filtered | duplicate | queued -> scored | score_failed
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .models import Posting, dedup_key
+from .schemas.score import PostingScore
+
+MAX_SCORE_ATTEMPTS = 3
+
+# Append-only. Each entry runs once; PRAGMA user_version records progress.
+MIGRATIONS = [
+    """
+    CREATE TABLE postings (
+        id INTEGER PRIMARY KEY,
+        source TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        company TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL,
+        locations TEXT NOT NULL DEFAULT '[]',
+        terms TEXT NOT NULL DEFAULT '[]',
+        degrees TEXT NOT NULL DEFAULT '[]',
+        sponsorship TEXT,
+        category TEXT,
+        description TEXT,
+        posted_at TEXT,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        dedup_key TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'new',
+        filter_reason TEXT,
+        priority INTEGER NOT NULL DEFAULT 0,
+        score_attempts INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (source, external_id)
+    );
+    CREATE INDEX postings_stage ON postings (stage, active);
+    CREATE INDEX postings_dedup ON postings (dedup_key);
+
+    CREATE TABLE scores (
+        posting_id INTEGER PRIMARY KEY REFERENCES postings (id) ON DELETE CASCADE,
+        score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
+        matched_interests TEXT NOT NULL,
+        eligibility_flags TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        model TEXT,
+        cost_usd REAL,
+        scored_at TEXT NOT NULL
+    );
+
+    CREATE TABLE fetch_state (
+        source TEXT PRIMARY KEY,
+        etag TEXT,
+        last_success TEXT,
+        last_error TEXT
+    );
+    """,
+]
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for i, sql in enumerate(MIGRATIONS[version:], start=version + 1):
+        with conn:
+            conn.executescript(sql)
+            conn.execute(f"PRAGMA user_version = {i}")
+
+
+@dataclass
+class UpsertResult:
+    new: int = 0
+    updated: int = 0
+    deactivated: int = 0
+
+
+def upsert_postings(
+    conn: sqlite3.Connection, source: str, postings: list[Posting], *, full_snapshot: bool
+) -> UpsertResult:
+    """Diff a fetch against what's stored.
+
+    New active postings are inserted with stage 'new'. Known ones get refreshed.
+    Inactive postings we've never seen are not stored at all. With
+    full_snapshot=True, stored active postings of this source that are absent
+    from the fetch are marked inactive (they were taken down).
+    """
+    res = UpsertResult()
+    ts = now()
+    seen: set[str] = set()
+    with conn:
+        for p in postings:
+            seen.add(p.external_id)
+            row = conn.execute(
+                "SELECT id, active FROM postings WHERE source = ? AND external_id = ?",
+                (source, p.external_id),
+            ).fetchone()
+            cols = dict(
+                company=p.company, title=p.title, url=p.url, locations=json.dumps(list(p.locations)),
+                terms=json.dumps(list(p.terms)), degrees=json.dumps(list(p.degrees)),
+                sponsorship=p.sponsorship, category=p.category, posted_at=p.posted_at,
+                active=int(p.active), last_seen=ts,
+            )
+            if row is None:
+                if not p.active:
+                    continue
+                conn.execute(
+                    """INSERT INTO postings (source, external_id, description, first_seen, dedup_key,
+                       company, title, url, locations, terms, degrees, sponsorship, category,
+                       posted_at, active, last_seen)
+                       VALUES (:source, :external_id, :description, :first_seen, :dedup_key,
+                       :company, :title, :url, :locations, :terms, :degrees, :sponsorship,
+                       :category, :posted_at, :active, :last_seen)""",
+                    dict(cols, source=source, external_id=p.external_id, description=p.description,
+                         first_seen=ts, dedup_key=dedup_key(p.company, p.title)),
+                )
+                res.new += 1
+            else:
+                if row["active"] and not p.active:
+                    res.deactivated += 1
+                sets = ", ".join(f"{k} = :{k}" for k in cols)
+                conn.execute(
+                    f"UPDATE postings SET {sets}, description = COALESCE(:description, description) "
+                    "WHERE id = :id",
+                    dict(cols, description=p.description, id=row["id"]),
+                )
+                res.updated += 1
+        if full_snapshot:
+            stale = [
+                r["id"] for r in conn.execute(
+                    "SELECT id, external_id FROM postings WHERE source = ? AND active = 1", (source,)
+                )
+                if r["external_id"] not in seen
+            ]
+            conn.executemany("UPDATE postings SET active = 0 WHERE id = ?", [(i,) for i in stale])
+            res.deactivated += len(stale)
+    return res
+
+
+def get_etag(conn: sqlite3.Connection, source: str) -> str | None:
+    row = conn.execute("SELECT etag FROM fetch_state WHERE source = ?", (source,)).fetchone()
+    return row["etag"] if row else None
+
+
+def record_fetch(conn: sqlite3.Connection, source: str, *, etag: str | None = None,
+                 error: str | None = None) -> None:
+    with conn:
+        if error is None:
+            conn.execute(
+                """INSERT INTO fetch_state (source, etag, last_success, last_error)
+                   VALUES (?, ?, ?, NULL)
+                   ON CONFLICT (source) DO UPDATE SET
+                     etag = COALESCE(excluded.etag, etag), last_success = excluded.last_success,
+                     last_error = NULL""",
+                (source, etag, now()),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO fetch_state (source, last_error) VALUES (?, ?)
+                   ON CONFLICT (source) DO UPDATE SET last_error = excluded.last_error""",
+                (source, f"{now()} {error}"[:500]),
+            )
+
+
+def save_score(conn: sqlite3.Connection, posting_id: int, s: PostingScore,
+               *, model: str | None, cost_usd: float | None) -> None:
+    with conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO scores (posting_id, score, matched_interests,
+               eligibility_flags, reason, model, cost_usd, scored_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (posting_id, s.score, json.dumps(s.matched_interests), json.dumps(s.eligibility_flags),
+             s.reason, model, cost_usd, now()),
+        )
+        conn.execute(
+            "UPDATE postings SET stage = 'scored', score_attempts = score_attempts + 1 WHERE id = ?",
+            (posting_id,),
+        )
+
+
+def record_score_failure(conn: sqlite3.Connection, posting_id: int) -> None:
+    with conn:
+        conn.execute(
+            """UPDATE postings SET score_attempts = score_attempts + 1,
+               stage = CASE WHEN score_attempts + 1 >= ? THEN 'score_failed' ELSE stage END
+               WHERE id = ?""",
+            (MAX_SCORE_ATTEMPTS, posting_id),
+        )
+
+
+def row_to_posting(r: sqlite3.Row) -> Posting:
+    return Posting(
+        source=r["source"], external_id=r["external_id"], company=r["company"], title=r["title"],
+        url=r["url"], active=bool(r["active"]), locations=tuple(json.loads(r["locations"])),
+        terms=tuple(json.loads(r["terms"])), degrees=tuple(json.loads(r["degrees"])),
+        sponsorship=r["sponsorship"], category=r["category"], description=r["description"],
+        posted_at=r["posted_at"],
+    )

@@ -1,0 +1,60 @@
+# Copy to data/profile.yaml and fill in. Anything left null is left BLANK on
+# forms and flagged. It is never guessed.
+# Never put passwords, SSNs or bank details here: the loader rejects them.
+version: 1
+
+identity:
+  first_name: null
+  last_name: null
+  preferred_name: null
+  pronouns: null
+  email: null
+  phone: null
+
+address:
+  street: null
+  city: null
+  state: null
+  postal_code: null
+  country: null
+
+education:
+  school: University of Washington
+  degree: BS
+  major: Electrical & Computer Engineering
+  major_status: intended        # declared | intended
+  minor: null
+  class_standing: null          # freshman | sophomore | junior | senior
+  expected_graduation: null     # YYYY-MM
+  gpa: null
+  gpa_scale: 4.0
+
+work_authorization:
+  us_authorized: null
+  requires_sponsorship_now: null
+  requires_sponsorship_future: null
+
+logistics:
+  willing_to_relocate: null
+  earliest_start: null          # YYYY-MM-DD
+  latest_end: null
+
+links:
+  github: null
+  linkedin: null
+  portfolio: null
+
+# Voluntary self-ID defaults. "decline" picks the form's decline option.
+# Open decision in PLAN.md: fill these in yourself.
+eeo:
+  gender: null
+  race_ethnicity: null
+  hispanic_latino: null
+  veteran_status: null
+  disability_status: null
+  sexual_orientation: null
+  transgender: null
+
+# Short factual answers only (max 200 chars each). Not for long-form answers.
+short_answers:
+  how_did_you_hear: null

@@ -1,0 +1,32 @@
+# internbot: daily discovery job (Phase 1). FastAPI app joins this image in Phase 2.
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
+
+# tzdata: so TZ=America/Los_Angeles actually applies to the daily run time.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# Run as the host user that owns ./data (override with PUID/PGID in .env).
+ARG UID=1000
+ARG GID=1000
+RUN groupadd -g "${GID}" app && useradd -m -u "${UID}" -g "${GID}" app \
+ && mkdir /app && chown app:app /app
+USER app
+ENV HOME=/home/app \
+    PATH=/app/.venv/bin:/home/app/.local/bin:$PATH
+
+# Claude Code CLI for `claude -p` scoring. Auth: CLAUDE_CODE_OAUTH_TOKEN at runtime.
+RUN curl -fsSL https://claude.ai/install.sh | bash && claude --version
+ENV DISABLE_AUTOUPDATER=1
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+COPY --chown=app:app pyproject.toml uv.lock .python-version ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY --chown=app:app src ./src
+RUN uv sync --locked --no-dev
+
+ENV INTERNBOT_DATA=/data PYTHONUNBUFFERED=1
+CMD ["internbot", "daemon"]
