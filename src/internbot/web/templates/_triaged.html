@@ -1,0 +1,7 @@
+{% if decision == 'apply' %}
+<article class="card done">Added to the tracker. <a href="/applications/{{ app_id }}">Open workspace →</a></article>
+{% elif decision == 'later' %}
+<article class="card done muted">Moved to Later.</article>
+{% else %}
+<article class="card done muted">Skipped.</article>
+{% endif %}

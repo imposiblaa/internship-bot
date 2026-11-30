@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set nav = 'answers' %}
+{% block title %}{{ a.id if a else "New answer" }} · Answer Studio{% endblock %}
+{% block main %}
+<div id="answer-form">
+<h1>{{ a.id if a else "New answer" }}</h1>
+<p class="muted">Only your own words go in here. Saved to <code>answers/{{ a.id if a else "…" }}.md</code>.</p>
+{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+{% if saved %}<p class="ok">Saved.</p>{% endif %}
+{% if a and a.meta.derived_from %}<p class="meta">Adapted from <a href="/answers/{{ a.meta.derived_from }}">{{ a.meta.derived_from }}</a></p>{% endif %}
+<form hx-post="{{ '/answers/' ~ a.id if a else '/answers/new' }}" hx-target="#answer-form" hx-select="#answer-form" hx-swap="outerHTML">
+  <label>Prompt it answers<textarea name="prompt" rows="2" required>{{ form.prompt or '' }}</textarea></label>
+  <label>Tags (comma separated)<input name="tags" value="{{ form.tags or '' }}" placeholder="project, fpga, debugging"></label>
+  <label>Written for<input name="written_for" value="{{ form.written_for or '' }}" placeholder="Company, Role, 2026-12"></label>
+  <label>Text<textarea name="body" rows="14" data-counter="cnt-body" required>{{ form.body or '' }}</textarea></label>
+  <div class="row"><span id="cnt-body" class="counter muted"></span><span class="grow"></span>
+    <button class="primary">Save</button></div>
+</form>
+{% if uses %}
+<h2>Used in</h2>
+<ul>{% for u in uses %}<li><a href="/applications/{{ u.application_id }}#q-{{ u.qid }}">{{ u.company }} · {{ u.title }}</a>
+  {% if u.answer_id != a.id %}<span class="muted">(adapted)</span>{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+</div>
+{% endblock %}

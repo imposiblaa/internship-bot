@@ -1,0 +1,38 @@
+<article class="card posting" id="posting-{{ r.id }}">
+  <div class="row">
+    <span class="score">{{ r.score }}</span>
+    <div class="grow">
+      <div class="title">
+        {% set u = http_url(r.url) %}
+        {% if u %}<a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
+      </div>
+      <div class="company">{{ r.company }}</div>
+      <div class="meta">{{ (r.locations|fromjson)|join(", ") or "location unknown" }}
+        {% if r.posted_at %}· posted {{ r.posted_at[:10] }}{% endif %}</div>
+    </div>
+  </div>
+  <p class="reason">{{ r.reason }}</p>
+  {% set mi = r.matched_interests|fromjson %}{% set fl = r.eligibility_flags|fromjson %}
+  {% if mi %}<div class="chips">{% for m in mi %}<span class="chip">{{ m }}</span>{% endfor %}</div>{% endif %}
+  {% if fl %}<div class="chips">{% for f in fl %}<span class="chip flag">{{ f }}</span>{% endfor %}</div>{% endif %}
+  <div class="actions">
+    <form hx-post="/postings/{{ r.id }}/triage" hx-target="#posting-{{ r.id }}" hx-swap="outerHTML">
+      <input type="hidden" name="decision" value="apply">
+      <button class="primary">Apply</button>
+    </form>
+    {% if r.decision != 'later' %}
+    <form hx-post="/postings/{{ r.id }}/triage" hx-target="#posting-{{ r.id }}" hx-swap="outerHTML">
+      <input type="hidden" name="decision" value="later">
+      <button>Later</button>
+    </form>
+    {% endif %}
+    <details class="skip">
+      <summary>Skip</summary>
+      <form hx-post="/postings/{{ r.id }}/triage" hx-target="#posting-{{ r.id }}" hx-swap="outerHTML">
+        <input type="hidden" name="decision" value="skip">
+        <input name="reason" maxlength="40" placeholder="reason (optional), e.g. too software">
+        <button>Skip</button>
+      </form>
+    </details>
+  </div>
+</article>

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% set nav = 'tracker' %}
+{% block title %}{{ a.company }} · Answer Studio{% endblock %}
+{% block main %}
+<section class="posting-head">
+  <h1>{{ a.title }}</h1>
+  <div class="company">{{ a.company }}
+    {% set u = http_url(a.url) %}{% if u %}· <a href="{{ u }}" target="_blank" rel="noopener noreferrer">posting ↗</a>{% endif %}
+  </div>
+  <div class="meta">{{ (a.locations|fromjson)|join(", ") }}{% if a.score is not none %} · fit {{ a.score }}{% endif %}</div>
+  {% if a.eligibility_flags %}{% set fl = a.eligibility_flags|fromjson %}
+    {% if fl %}<div class="chips">{% for f in fl %}<span class="chip flag">{{ f }}</span>{% endfor %}</div>{% endif %}
+  {% endif %}
+  <div class="controls">
+    <form hx-post="/applications/{{ a.id }}/status" hx-trigger="change" hx-target="next .saved">
+      <input type="hidden" name="view" value="workspace">
+      <label>Status
+        <select name="status">
+          {% for k, l in APP_STATUSES %}<option value="{{ k }}" {% if k == a.status %}selected{% endif %}>{{ l }}</option>{% endfor %}
+        </select>
+      </label>
+    </form>
+    <span class="saved"></span>
+    <form hx-post="/applications/{{ a.id }}/deadline" hx-trigger="change" hx-target="next .saved">
+      <label>Deadline <input type="date" name="deadline" value="{{ a.deadline or '' }}"></label>
+    </form>
+    <span class="saved"></span>
+  </div>
+  {% if a.description %}
+  <details class="description">
+    <summary>Posting text <span class="muted">(untrusted, shown as plain text)</span></summary>
+    <div class="pre">{{ a.description }}</div>
+  </details>
+  {% endif %}
+</section>
+
+<h2>Questions</h2>
+<p class="muted">Every word of a long answer is yours. Adapt only proposes edits to your own answers,
+  checked by adapt_guard. Nothing is approved until you click Approve.</p>
+<div id="questions">
+{% for ctx in questions %}{% with %}{% set q = ctx.q %}{% set error = ctx.error %}{% set box_text = ctx.box_text %}{% set based_on = ctx.based_on %}{% set suggestions = ctx.suggestions %}{% set proposal = ctx.proposal %}{% include "_question.html" %}{% endwith %}{% endfor %}
+</div>
+
+<details class="card add-question">
+  <summary>Add a question</summary>
+  <form hx-post="/applications/{{ a.id }}/questions" hx-target="#questions" hx-swap="beforeend"
+        hx-on::after-request="if(event.detail.successful) this.reset()">
+    <label>Prompt (paste it exactly)<textarea name="prompt" rows="3" required></textarea></label>
+    <div class="row">
+      <label>Character limit <input name="char_limit" inputmode="numeric" pattern="[0-9]*"></label>
+      <label class="grow">Field hint <input name="field_hint" maxlength="200" placeholder="e.g. textarea under 'Additional questions'"></label>
+    </div>
+    <button class="primary">Queue question</button>
+  </form>
+</details>
+{% endblock %}

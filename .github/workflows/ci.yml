@@ -21,3 +21,13 @@ jobs:
           mkdir -m 777 ci-data
           docker run --rm -v "$PWD/ci-data:/data" internbot:ci sh -c \
             "internbot init && internbot validate"
+      - name: smoke web app
+        run: |
+          # Plain `docker run` has no sidecar sysctl, so use an unprivileged port here.
+          docker run -d --name studio -v "$PWD/ci-data:/data" -e INTERNBOT_PORT=8080 \
+            -p 8080:8080 internbot:ci internbot serve --no-scheduler
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 \
+            -H "Host: localhost" http://127.0.0.1:8080/healthz
+          curl -fsS -H "Host: localhost" http://127.0.0.1:8080/inbox > /dev/null
+          docker logs studio
+          docker rm -f studio

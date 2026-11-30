@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% set nav = 'answers' %}
+{% block title %}Answers · Answer Studio{% endblock %}
+{% block main %}
+<div class="row">
+  <h1 class="grow">Answer library</h1>
+  <a class="button primary" href="/answers/new">New answer</a>
+</div>
+<form method="get" class="row filter">
+  <input name="q" value="{{ q }}" placeholder="search prompts, tags and text" class="grow">
+  <select name="tag"><option value="">all tags</option>
+    {% for t in tags %}<option {% if t == tag %}selected{% endif %}>{{ t }}</option>{% endfor %}
+  </select>
+  <button>Filter</button>
+</form>
+{% for e in errors %}<p class="err">{{ e }}</p>{% endfor %}
+{% for a in items %}
+<article class="card answer">
+  <a class="title" href="/answers/{{ a.id }}">{{ a.id }}</a>
+  <div class="prompt">{{ a.meta.prompt }}</div>
+  <div class="meta">{{ a.meta.words }} words · {{ a.body|length }} characters
+    {% if a.meta.written_for %}· for {{ a.meta.written_for }}{% endif %}
+    {% if a.meta.derived_from %}· from <a href="/answers/{{ a.meta.derived_from }}">{{ a.meta.derived_from }}</a>{% endif %}
+    {% set u = uses.get(a.id, []) %}{% if u %}· used {{ u|length }}×{% endif %}
+  </div>
+  {% if a.meta.tags %}<div class="chips">{% for t in a.meta.tags %}<a class="chip" href="?tag={{ t }}">{{ t }}</a>{% endfor %}</div>{% endif %}
+  {% for w in a.warnings %}<p class="warn">{{ w }}</p>{% endfor %}
+</article>
+{% else %}
+<p class="muted">No answers yet. Add the ones you've already written with “New answer”,
+  or approve one from an application. They're saved as <code>answers/*.md</code>.</p>
+{% endfor %}
+{% endblock %}

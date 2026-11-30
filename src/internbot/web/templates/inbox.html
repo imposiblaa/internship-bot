@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% set nav = 'inbox' %}
+{% block title %}Inbox · Answer Studio{% endblock %}
+{% block main %}
+<h1>Inbox</h1>
+<p class="muted">Strong ≥ {{ scoring.min_fit_score }}, Stretch ≥ {{ scoring.stretch_min }}.
+  Apply adds a posting to the tracker. Nothing is ever submitted from here.</p>
+
+{% macro lane(title, rows, key) %}
+<section class="lane lane-{{ key }}">
+  <h2>{{ title }} <span class="count">{{ rows|length }}</span></h2>
+  {% for r in rows[:limit] %}{% include "_posting_card.html" %}{% else %}
+  <p class="muted">Nothing here.</p>
+  {% endfor %}
+  {% if rows|length > limit %}<p><a href="?limit={{ limit + 50 }}">Show more</a></p>{% endif %}
+</section>
+{% endmacro %}
+
+<div class="lanes">
+{{ lane("Strong", lanes.strong, "strong") }}
+{{ lane("Stretch", lanes.stretch, "stretch") }}
+</div>
+{% if near %}
+<section class="lane lane-near">
+  <h2>Just missed <span class="count">{{ near|length }}</span></h2>
+  <p class="muted">A few postings just under the stretch cutoff this week. Is the filter too strict?</p>
+  {% for r in near %}{% include "_posting_card.html" %}{% endfor %}
+</section>
+{% endif %}
+{% if lanes.later %}
+{{ lane("Later", lanes.later, "later") }}
+{% endif %}
+{% endblock %}

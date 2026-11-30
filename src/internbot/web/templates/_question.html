@@ -1,0 +1,110 @@
+<article class="card question status-{{ q.status }}" id="q-{{ q.id }}">
+  <header class="row">
+    <span class="badge">{{ q.status }}</span>
+    <div class="grow prompt">{{ q.prompt }}</div>
+  </header>
+  <div class="meta">
+    {% if q.char_limit %}limit {{ q.char_limit }} characters{% else %}no limit given{% endif %}
+    {% if q.field_hint %} · {{ q.field_hint }}{% endif %}
+  </div>
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+
+  {% if q.status == 'approved' %}
+    <div class="approved pre">{{ q.approved_text }}</div>
+    <div class="meta">{{ q.approved_text|length }} characters · {{ word_count(q.approved_text) }} words
+      · saved as <a href="/answers/{{ q.answer_id }}">{{ q.answer_id }}</a></div>
+    <form hx-post="/questions/{{ q.id }}/reopen" hx-target="#q-{{ q.id }}" hx-swap="outerHTML">
+      <button>Reopen</button>
+    </form>
+  {% else %}
+
+  {# 1. Suggested past answers #}
+  <section class="suggestions">
+    <h3>Your past answers</h3>
+    {% if suggestions %}
+    <form hx-post="/questions/{{ q.id }}/adapt" hx-target="#q-{{ q.id }}" hx-swap="outerHTML"
+          hx-indicator="#ind-{{ q.id }}" hx-disabled-elt="find button">
+      {% for s in suggestions %}
+      <div class="suggestion">
+        <label class="row">
+          <input type="checkbox" name="source_ids" value="{{ s.answer.id }}" {% if loop.first %}checked{% endif %}>
+          <span class="grow"><a href="/answers/{{ s.answer.id }}" target="_blank">{{ s.answer.id }}</a>
+            <span class="muted">· {{ s.reason }}</span></span>
+        </label>
+        <div class="meta">
+          {{ s.chars }} characters{% if s.over_limit %} · <span class="err">{{ s.over_limit }} over the limit</span>{% endif %}
+          {% if s.uncovered %} · doesn't mention: {{ s.uncovered|join(", ") }}{% endif %}
+        </div>
+        <details><summary>Read it</summary><div class="pre">{{ s.answer.body }}</div>
+          <div class="actions">
+            <button type="button" hx-post="/questions/{{ q.id }}/use/{{ s.answer.id }}" hx-target="#q-{{ q.id }}" hx-swap="outerHTML"
+                    {% if s.over_limit %}disabled title="over the limit"{% endif %}>Use unchanged</button>
+            <button type="button" hx-get="/questions/{{ q.id }}/box?from_answer={{ s.answer.id }}" hx-target="#q-{{ q.id }}" hx-swap="outerHTML">Edit it myself</button>
+          </div>
+        </details>
+      </div>
+      {% endfor %}
+      <button class="primary">Adapt selected (max 2)</button>
+      <span id="ind-{{ q.id }}" class="htmx-indicator muted">asking Claude for a minimal edit…</span>
+    </form>
+    {% else %}
+    <p class="muted">Nothing in your library fits. Write it below.</p>
+    {% endif %}
+  </section>
+
+  {# 2. Latest proposal, as a diff #}
+  {% if proposal %}
+  <section class="proposal">
+    {% if proposal.guard and proposal.guard.accepted %}
+      <h3>Proposed edit <span class="muted">· passes adapt_guard ({{ (proposal.guard.new_word_ratio * 100)|round(1) }}% new words)</span></h3>
+      <div class="pre diff">{% for t, k in proposal.segs %}{% if k == 'ins' %}<ins>{{ t }}</ins>{% elif k == 'name' %}<mark class="name">{{ t }}</mark>{% else %}{{ t }}{% endif %}{% endfor %}</div>
+      <div class="meta">{{ proposal.chars }} characters{% if q.char_limit and proposal.chars > q.char_limit %} · <span class="err">over the limit</span>{% endif %}
+        · <ins>green</ins> = not from your text, <mark class="name">blue</mark> = posting name</div>
+      {% for sid, segs in proposal.sources %}
+      <details><summary>What was cut from {{ sid }}</summary>
+        <div class="pre diff">{% for t, k in segs %}{% if k == 'del' %}<del>{{ t }}</del>{% else %}{{ t }}{% endif %}{% endfor %}</div>
+      </details>
+      {% endfor %}
+      {% for w in proposal.guard.warnings %}<p class="warn">{{ w }}</p>{% endfor %}
+      <div class="actions">
+        <button class="primary" hx-post="/questions/{{ q.id }}/approve-proposal/{{ proposal.use.id }}" hx-target="#q-{{ q.id }}" hx-swap="outerHTML">Approve this edit</button>
+        <button hx-get="/questions/{{ q.id }}/box?from_use={{ proposal.use.id }}" hx-target="#q-{{ q.id }}" hx-swap="outerHTML">Edit before approving</button>
+      </div>
+    {% else %}
+      <h3>Needs your edit</h3>
+      <p>The proposed edit went beyond the allowed changes, so it isn't shown.</p>
+      {% if proposal.guard %}<ul class="err">{% for r in proposal.guard.reasons %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+      <p class="muted">Start from your own text with “Edit it myself” above, or write below.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {# 3. Writing box: only Colin's words go here #}
+  <section class="write">
+    <h3>Your answer</h3>
+    <form hx-post="/questions/{{ q.id }}/approve" hx-target="#q-{{ q.id }}" hx-swap="outerHTML">
+      <textarea name="text" rows="8" data-limit="{{ q.char_limit or '' }}" data-counter="cnt-{{ q.id }}">{{ box_text }}</textarea>
+      <input type="hidden" name="based_on" value="{{ based_on or '' }}">
+      <div class="row">
+        <span id="cnt-{{ q.id }}" class="counter muted"></span>
+        <span class="grow"></span>
+        <button class="primary">Approve my text</button>
+      </div>
+    </form>
+  </section>
+
+  <aside class="talking-points muted">
+    Talking points (company research) come in Phase 4. They will be fragments only, with sources, and no insert button.
+  </aside>
+
+  <details class="tools">
+    <summary>Question settings</summary>
+    <form hx-post="/questions/{{ q.id }}/limit" hx-target="#q-{{ q.id }}" hx-swap="outerHTML" class="row">
+      <label>Character limit <input name="char_limit" value="{{ q.char_limit or '' }}" inputmode="numeric" pattern="[0-9]*"></label>
+      <button>Save</button>
+    </form>
+    <button class="danger" hx-post="/questions/{{ q.id }}/delete" hx-target="#q-{{ q.id }}" hx-swap="outerHTML"
+            hx-confirm="Delete this question and its proposals?">Delete question</button>
+  </details>
+  {% endif %}
+</article>

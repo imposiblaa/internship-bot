@@ -1,4 +1,4 @@
-# internbot: daily discovery job (Phase 1). FastAPI app joins this image in Phase 2.
+# internbot: Answer Studio web app + daily discovery job.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
@@ -28,5 +28,9 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY --chown=app:app src ./src
 RUN uv sync --locked --no-dev
 
-ENV INTERNBOT_DATA=/data PYTHONUNBUFFERED=1
-CMD ["internbot", "daemon"]
+ENV INTERNBOT_DATA=/data PYTHONUNBUFFERED=1 \
+    INTERNBOT_HOST=0.0.0.0 INTERNBOT_PORT=80
+EXPOSE 80
+HEALTHCHECK --interval=60s --timeout=5s CMD curl -fsS -H "Host: localhost" "http://127.0.0.1:${INTERNBOT_PORT}/healthz" || exit 1
+# Web app + in-process daily run. `internbot daemon` still works for headless use.
+CMD ["internbot", "serve"]

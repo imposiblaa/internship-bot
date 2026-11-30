@@ -135,6 +135,17 @@ def _safe_run(root: Path) -> None:
         log.exception("run failed")
 
 
+def cmd_serve(root: Path, host: str, port: int, at: str, scheduler: bool) -> int:
+    import uvicorn
+
+    from .web import create_app
+
+    (root / "answers").mkdir(parents=True, exist_ok=True)
+    app = create_app(root, scheduler=scheduler, run_at=at)
+    uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=False)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="internbot")
@@ -152,7 +163,13 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("inbox", help="print scored postings by lane")
     i.add_argument("--lane", choices=["strong", "stretch", "skip"], action="append")
     i.add_argument("-n", type=int, default=25, help="max per lane")
-    d = sub.add_parser("daemon", help="run daily at a local time (container entrypoint)")
+    s = sub.add_parser("serve", help="Answer Studio web app + daily run (container entrypoint)")
+    s.add_argument("--host", default=os.environ.get("INTERNBOT_HOST", "127.0.0.1"))
+    s.add_argument("--port", type=int, default=int(os.environ.get("INTERNBOT_PORT", "8000")))
+    s.add_argument("--at", default=os.environ.get("INTERNBOT_RUN_AT", "07:00"),
+                   help="daily discovery run, HH:MM local time")
+    s.add_argument("--no-scheduler", action="store_true", help="web app only, no daily run")
+    d = sub.add_parser("daemon", help="daily discovery run only, no web app (headless)")
     d.add_argument("--at", default=os.environ.get("INTERNBOT_RUN_AT", "07:00"),
                    help="HH:MM local time (set TZ); default $INTERNBOT_RUN_AT or 07:00")
     d.add_argument("--run-now", action="store_true")
@@ -169,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
                            limit=args.max, refilter=args.refilter)
         case "inbox":
             return cmd_inbox(root, lanes=args.lane or ["strong", "stretch"], limit=args.n)
+        case "serve":
+            return cmd_serve(root, args.host, args.port, args.at, not args.no_scheduler)
         case "daemon":
             return cmd_daemon(root, args.at, args.run_now)
     return 2

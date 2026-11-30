@@ -1,0 +1,447 @@
+"""Answer Studio: FastAPI + Jinja2 + HTMX. Tailnet-only, no login (PLAN "Front end").
+
+Because there is no login, two request guards stand in for one:
+- Host allow-list (INTERNBOT_ALLOWED_HOSTS): blocks DNS-rebinding pages.
+- Every state-changing request must carry the `HX-Request` header that htmx
+  sends. A cross-site <form> can't set custom headers, so a job posting page
+  open in another tab can't POST here (e.g. to approve text).
+
+Posting and question text is untrusted: Jinja autoescaping stays on, and links
+are only rendered for http(s) URLs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import fnmatch
+import html
+import json
+import logging
+import os
+import random
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .. import adapt, adapt_guard, db, workflow
+from ..config import ConfigError, load_interests
+from ..library import Library, LibraryError
+from ..schemas.answer import word_count
+from ..schemas.score import lane_for
+from ..scoring import Runner, _run
+from ..suggest import suggest
+
+log = logging.getLogger(__name__)
+HERE = Path(__file__).parent
+DEFAULT_ALLOWED_HOSTS = "internships,*.ts.net,localhost,127.0.0.1,100.*,testserver"
+LANE_LIMIT = 50
+
+
+def _host_allowed(host: str, patterns: list[str]) -> bool:
+    host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    return any(fnmatch.fnmatch(host.lower(), p) for p in patterns)
+
+
+def _http_url(u: str | None) -> str | None:
+    return u if u and u.lower().startswith(("http://", "https://")) else None
+
+
+def get_conn(request: Request):
+    conn = db.connect(request.app.state.root / "tracker.db", check_same_thread=False)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
+
+
+def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
+               runner: Runner = _run) -> FastAPI:
+    root = root.resolve()
+    allowed = [p.strip().lower() for p in
+               os.environ.get("INTERNBOT_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS).split(",")
+               if p.strip()]
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        task = asyncio.create_task(_scheduler(root, run_at)) if scheduler else None
+        yield
+        if task:
+            task.cancel()
+
+    app = FastAPI(title="Answer Studio", lifespan=lifespan, docs_url=None, redoc_url=None,
+                  openapi_url=None)
+    app.state.root = root
+    app.state.runner = runner
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["fromjson"] = json.loads
+    templates.env.globals["http_url"] = _http_url
+    templates.env.globals["APP_STATUSES"] = workflow.APP_STATUSES
+
+    @app.middleware("http")
+    async def guards(request: Request, call_next):
+        if not _host_allowed(request.headers.get("host", ""), allowed):
+            return PlainTextResponse("host not allowed", status_code=400)
+        if request.method not in ("GET", "HEAD", "OPTIONS") \
+                and request.headers.get("hx-request") != "true":
+            return PlainTextResponse("state changes must come from the app (HX-Request)",
+                                     status_code=403)
+        return await call_next(request)
+
+    lib = Library(root / "answers")
+
+    def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, ctx)
+
+    def interests_or_none():
+        try:
+            return load_interests(root), None
+        except ConfigError as e:
+            return None, str(e)
+
+    # --- views shared by several routes ------------------------------------
+
+    def question_ctx(conn: sqlite3.Connection, qid: int, *, error: str | None = None,
+                     box_text: str | None = None, based_on: int | None = None) -> dict:
+        q = workflow.get_question(conn, qid)
+        names = workflow.posting_names(conn, q["application_id"])
+        ctx: dict = {"q": q, "error": error, "box_text": box_text or "", "based_on": based_on,
+                     "suggestions": [], "proposal": None}
+        if q["status"] != "approved":
+            answers, _ = lib.load()
+            ctx["suggestions"] = suggest(q["prompt"], answers, q["char_limit"])
+            use = conn.execute(
+                "SELECT * FROM answer_uses WHERE question_id = ? AND origin = 'adapted' "
+                "ORDER BY id DESC LIMIT 1", (qid,)).fetchone()
+            if use is not None:
+                ids = json.loads(use["source_ids"])
+                try:
+                    srcs = [(i, lib.get(i).body) for i in ids]
+                    g = adapt_guard.check([b for _, b in srcs], use["text"], names)
+                except LibraryError as e:
+                    srcs, g = [], None
+                    ctx["error"] = ctx["error"] or f"source missing: {e}"
+                ctx["proposal"] = {
+                    "use": use, "guard": g,
+                    "segs": adapt_guard.proposal_segments(use["text"], g) if g else [],
+                    "sources": [(i, adapt_guard.source_segments(b, k, g))
+                                for k, (i, b) in enumerate(srcs)] if g else [],
+                    "chars": len(use["text"]),
+                }
+        return ctx
+
+    def render_question(request: Request, conn: sqlite3.Connection, qid: int, **kw):
+        return render(request, "_question.html", **question_ctx(conn, qid, **kw))
+
+    def board_ctx(conn: sqlite3.Connection) -> dict:
+        rows = conn.execute(
+            """SELECT a.*, p.company, p.title, p.url,
+                      (SELECT COUNT(*) FROM questions q WHERE q.application_id = a.id) AS nq,
+                      (SELECT COUNT(*) FROM questions q WHERE q.application_id = a.id
+                         AND q.status = 'approved') AS nq_done
+               FROM applications a JOIN postings p ON p.id = a.posting_id
+               ORDER BY a.deadline IS NULL, a.deadline, a.updated_at DESC""").fetchall()
+        cols = {k: [] for k in workflow.APP_STATUS_KEYS}
+        for r in rows:
+            cols[r["status"]].append(r)
+        return {"columns": cols, "today": date.today().isoformat()}
+
+    # --- routes ----------------------------------------------------------------
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True}
+
+    @app.get("/")
+    def home():
+        return RedirectResponse("/inbox")
+
+    @app.get("/inbox")
+    def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT):
+        interests, err = interests_or_none()
+        if interests is None:
+            return render(request, "error.html", message=err)
+        sc = interests.scoring
+        rows = conn.execute(
+            """SELECT p.*, s.score, s.matched_interests, s.eligibility_flags, s.reason,
+                      t.decision
+               FROM postings p JOIN scores s ON s.posting_id = p.id
+               LEFT JOIN triage t ON t.posting_id = p.id
+               WHERE p.active = 1 AND (t.decision IS NULL OR t.decision = 'later')
+               ORDER BY s.score DESC, p.posted_at DESC, p.id""").fetchall()
+        lanes = {"strong": [], "stretch": [], "later": []}
+        near = []
+        for r in rows:
+            if r["decision"] == "later":
+                lanes["later"].append(r)
+                continue
+            lane = lane_for(r["score"], sc.min_fit_score, sc.stretch_min)
+            if lane == "skip":
+                if r["score"] >= sc.stretch_min - 15:
+                    near.append(r)
+            else:
+                lanes[lane].append(r)
+        # Weekly near-miss sample: the same few all week, new ones next week.
+        y, w, _ = date.today().isocalendar()
+        k = min(sc.near_miss_samples_per_week, len(near))
+        near_sample = random.Random(f"{y}-W{w}").sample(near, k) if k else []
+        return render(request, "inbox.html", lanes=lanes, near=near_sample, limit=limit,
+                      counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc)
+
+    @app.post("/postings/{pid}/triage")
+    def do_triage(request: Request, conn: Conn, pid: int,
+                  decision: Annotated[str, Form()], reason: Annotated[str, Form()] = ""):
+        try:
+            app_id = workflow.triage(conn, pid, decision, reason)
+        except workflow.WorkflowError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        return render(request, "_triaged.html", decision=decision, app_id=app_id)
+
+    @app.get("/tracker")
+    def tracker(request: Request, conn: Conn):
+        return render(request, "tracker.html", **board_ctx(conn))
+
+    @app.post("/applications/{aid}/status")
+    def app_status(request: Request, conn: Conn, aid: int, status: Annotated[str, Form()],
+                   view: Annotated[str, Form()] = "board"):
+        try:
+            workflow.set_status(conn, aid, status)
+        except workflow.WorkflowError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        if view == "board":
+            return render(request, "_board.html", **board_ctx(conn))
+        return HTMLResponse('<span class="ok">saved</span>')
+
+    @app.post("/applications/{aid}/deadline")
+    def app_deadline(conn: Conn, aid: int, deadline: Annotated[str, Form()] = ""):
+        try:
+            workflow.set_deadline(conn, aid, deadline.strip() or None)
+        except workflow.WorkflowError as e:
+            return HTMLResponse(f'<span class="err">{_esc(str(e))}</span>')
+        return HTMLResponse('<span class="ok">saved</span>')
+
+    @app.get("/applications/{aid}")
+    def workspace(request: Request, conn: Conn, aid: int):
+        a = conn.execute(
+            """SELECT a.*, p.company, p.title, p.url, p.locations, p.description, p.terms,
+                      s.score, s.reason, s.eligibility_flags, s.matched_interests
+               FROM applications a JOIN postings p ON p.id = a.posting_id
+               LEFT JOIN scores s ON s.posting_id = p.id WHERE a.id = ?""", (aid,)).fetchone()
+        if a is None:
+            return render(request, "error.html", message=f"No application #{aid}")
+        qids = [r["id"] for r in conn.execute(
+            "SELECT id FROM questions WHERE application_id = ? ORDER BY id", (aid,))]
+        return render(request, "workspace.html", a=a,
+                      questions=[question_ctx(conn, qid) for qid in qids])
+
+    @app.post("/applications/{aid}/questions")
+    def add_question(request: Request, conn: Conn, aid: int, prompt: Annotated[str, Form()],
+                     char_limit: Annotated[str, Form()] = "",
+                     field_hint: Annotated[str, Form()] = ""):
+        try:
+            limit = int(char_limit) if char_limit.strip() else None
+            qid = workflow.add_question(conn, aid, prompt, limit, field_hint)
+        except (ValueError, workflow.WorkflowError) as e:
+            return HTMLResponse(f'<p class="err">{_esc(str(e))}</p>')
+        return render_question(request, conn, qid)
+
+    @app.get("/questions/{qid}")
+    def question(request: Request, conn: Conn, qid: int):
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/adapt")
+    def do_adapt(request: Request, conn: Conn, qid: int,
+                 source_ids: Annotated[list[str], Form()] = []):  # noqa: B006
+        q = workflow.get_question(conn, qid)
+        if q["status"] == "approved":
+            return render_question(request, conn, qid, error="Already approved. Reopen first.")
+        ids = list(dict.fromkeys(source_ids))[:2]
+        if not ids:
+            return render_question(request, conn, qid, error="Pick one or two answers to adapt.")
+        try:
+            sources = [(i, lib.get(i).body) for i in ids]
+        except LibraryError as e:
+            return render_question(request, conn, qid, error=str(e))
+        interests, _ = interests_or_none()
+        names = workflow.posting_names(conn, q["application_id"])
+        out = adapt.adapt(sources, q["prompt"], q["char_limit"], names,
+                          model=interests.scoring.model if interests else None,
+                          runner=app.state.runner)
+        if out.text is None or out.guard is None:
+            return render_question(request, conn, qid,
+                                   error="Adapt failed: " + "; ".join(out.errors or ["no output"]))
+        workflow.record_proposal(conn, qid, ids, out.text, out.guard, out.cost_usd)
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/approve-proposal/{use_id}")
+    def approve_proposal(request: Request, conn: Conn, qid: int, use_id: int):
+        try:
+            workflow.approve_proposal(conn, lib, qid, use_id)
+        except (workflow.WorkflowError, LibraryError) as e:
+            return render_question(request, conn, qid, error=str(e))
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/approve")
+    def approve_own(request: Request, conn: Conn, qid: int, text: Annotated[str, Form()] = "",
+                    based_on: Annotated[str, Form()] = ""):
+        based = int(based_on) if based_on.strip().isdigit() else None
+        try:
+            workflow.approve_own_text(conn, lib, qid, text, based_on_use_id=based)
+        except (workflow.WorkflowError, LibraryError) as e:
+            return render_question(request, conn, qid, error=str(e), box_text=text,
+                                   based_on=based)
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/use/{answer_id}")
+    def use_unchanged(request: Request, conn: Conn, qid: int, answer_id: str):
+        try:
+            body = lib.get(answer_id).body
+            workflow.approve_own_text(conn, lib, qid, body)
+        except (workflow.WorkflowError, LibraryError) as e:
+            return render_question(request, conn, qid, error=str(e))
+        return render_question(request, conn, qid)
+
+    @app.get("/questions/{qid}/box")
+    def load_box(request: Request, conn: Conn, qid: int, from_use: int | None = None,
+                 from_answer: str | None = None):
+        """Prefill the writing box with Colin's own answer, or a proposal that passes."""
+        if from_answer:
+            try:
+                return render_question(request, conn, qid, box_text=lib.get(from_answer).body)
+            except LibraryError as e:
+                return render_question(request, conn, qid, error=str(e))
+        if from_use is not None:
+            try:
+                use = workflow.get_use(conn, qid, from_use)
+                ok = use["origin"] == "adapted" and \
+                    workflow.recheck_use(conn, lib, qid, use).accepted
+            except (workflow.WorkflowError, LibraryError) as e:
+                return render_question(request, conn, qid, error=str(e))
+            if not ok:
+                return render_question(request, conn, qid,
+                                       error="That proposal failed the check; start from your own text.")
+            return render_question(request, conn, qid, box_text=use["text"], based_on=from_use)
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/reopen")
+    def reopen(request: Request, conn: Conn, qid: int):
+        workflow.reopen(conn, qid)
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/limit")
+    def set_limit(request: Request, conn: Conn, qid: int, char_limit: Annotated[str, Form()] = ""):
+        try:
+            workflow.set_char_limit(conn, qid, int(char_limit) if char_limit.strip() else None)
+        except (ValueError, workflow.WorkflowError) as e:
+            return render_question(request, conn, qid, error=str(e))
+        return render_question(request, conn, qid)
+
+    @app.post("/questions/{qid}/delete")
+    def delete_question(conn: Conn, qid: int):
+        workflow.delete_question(conn, qid)
+        return HTMLResponse("")
+
+    # --- answer library ---------------------------------------------------------
+
+    def uses_by_answer(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {}
+        rows = conn.execute(
+            """SELECT q.id AS qid, q.answer_id, q.application_id, u.source_ids, p.company, p.title
+               FROM questions q JOIN applications a ON a.id = q.application_id
+               JOIN postings p ON p.id = a.posting_id
+               LEFT JOIN answer_uses u ON u.id = q.approved_use_id
+               WHERE q.status = 'approved'""").fetchall()
+        for r in rows:
+            ids = {r["answer_id"], *json.loads(r["source_ids"] or "[]")}
+            for i in ids - {None}:
+                out.setdefault(i, []).append(dict(r))
+        return out
+
+    @app.get("/answers")
+    def answers(request: Request, conn: Conn, q: str = "", tag: str = ""):
+        items, errors = lib.load()
+        if tag:
+            items = [a for a in items if tag in a.meta.tags]
+        if q.strip():
+            items = [s.answer for s in suggest(q, items, k=len(items))]
+        tags = sorted({t for a in lib.load()[0] for t in a.meta.tags})
+        return render(request, "answers.html", items=items, errors=errors, q=q, tag=tag,
+                      tags=tags, uses=uses_by_answer(conn))
+
+    @app.get("/answers/new")
+    def answer_new(request: Request):
+        return render(request, "answer_edit.html", a=None, error=None, form={})
+
+    @app.post("/answers/new")
+    def answer_create(request: Request, body: Annotated[str, Form()] = "",
+                      prompt: Annotated[str, Form()] = "", tags: Annotated[str, Form()] = "",
+                      written_for: Annotated[str, Form()] = ""):
+        form = {"body": body, "prompt": prompt, "tags": tags, "written_for": written_for}
+        try:
+            aid = lib.create(base_id=prompt[:40] or "answer", body=body, prompt=prompt,
+                             tags=_tags(tags), written_for=written_for.strip() or None)
+        except (LibraryError, ValueError) as e:
+            return render(request, "answer_edit.html", a=None, error=str(e), form=form)
+        return Response(headers={"HX-Redirect": f"/answers/{aid}"})
+
+    @app.get("/answers/{answer_id}")
+    def answer_view(request: Request, conn: Conn, answer_id: str):
+        try:
+            a = lib.get(answer_id)
+        except (LibraryError, ValueError) as e:
+            return render(request, "error.html", message=str(e))
+        return render(request, "answer_edit.html", a=a, error=None, saved=False,
+                      form={"body": a.body, "prompt": a.meta.prompt,
+                            "tags": ", ".join(a.meta.tags),
+                            "written_for": a.meta.written_for or ""},
+                      uses=uses_by_answer(conn).get(answer_id, []))
+
+    @app.post("/answers/{answer_id}")
+    def answer_save(request: Request, conn: Conn, answer_id: str,
+                    body: Annotated[str, Form()] = "", prompt: Annotated[str, Form()] = "",
+                    tags: Annotated[str, Form()] = "", written_for: Annotated[str, Form()] = ""):
+        form = {"body": body, "prompt": prompt, "tags": tags, "written_for": written_for}
+        error = None
+        try:
+            lib.update(answer_id, body=body, prompt=prompt, tags=_tags(tags),
+                       written_for=written_for.strip() or None)
+            a = lib.get(answer_id)
+        except (LibraryError, ValueError) as e:
+            error, a = str(e), None
+            with contextlib.suppress(Exception):
+                a = lib.get(answer_id)
+        return render(request, "answer_edit.html", a=a, error=error, saved=error is None,
+                      form=form, uses=uses_by_answer(conn).get(answer_id, []))
+
+    templates.env.globals["word_count"] = word_count
+    return app
+
+
+def _tags(s: str) -> list[str]:
+    return [t.strip().lower().replace(" ", "-") for t in s.split(",") if t.strip()]
+
+
+def _esc(s: str) -> str:
+    return html.escape(s)
+
+
+async def _scheduler(root: Path, at: str) -> None:
+    """The daily discovery run, inside the web process (replaces `internbot daemon`)."""
+    from ..cli import _safe_run, next_run
+    hh, mm = (int(x) for x in at.split(":"))
+    while True:
+        target = next_run(datetime.now().astimezone(), hh, mm)
+        log.info("next discovery run at %s", target.isoformat(timespec="minutes"))
+        while (remaining := (target - datetime.now().astimezone()).total_seconds()) > 0:
+            await asyncio.sleep(min(remaining, 300))
+        await asyncio.to_thread(_safe_run, root)

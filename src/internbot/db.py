@@ -65,6 +65,56 @@ MIGRATIONS = [
         last_error TEXT
     );
     """,
+    # 2: Answer Studio (Phase 2). Question status changes only via workflow.py.
+    """
+    CREATE TABLE triage (
+        posting_id INTEGER PRIMARY KEY REFERENCES postings (id) ON DELETE CASCADE,
+        decision TEXT NOT NULL CHECK (decision IN ('apply', 'skip', 'later')),
+        reason TEXT,
+        decided_at TEXT NOT NULL
+    );
+
+    CREATE TABLE applications (
+        id INTEGER PRIMARY KEY,
+        posting_id INTEGER NOT NULL UNIQUE REFERENCES postings (id),
+        status TEXT NOT NULL DEFAULT 'found' CHECK (status IN
+            ('found', 'filling', 'waiting', 'ready', 'submitted', 'interview', 'closed')),
+        deadline TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE questions (
+        id INTEGER PRIMARY KEY,
+        application_id INTEGER NOT NULL REFERENCES applications (id) ON DELETE CASCADE,
+        prompt TEXT NOT NULL,
+        char_limit INTEGER CHECK (char_limit IS NULL OR char_limit > 0),
+        field_hint TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'proposed', 'approved')),
+        approved_text TEXT,
+        approved_use_id INTEGER REFERENCES answer_uses (id),
+        answer_id TEXT,
+        approved_at TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((status = 'approved') = (approved_text IS NOT NULL))
+    );
+    CREATE INDEX questions_app ON questions (application_id);
+
+    -- Every text that was offered for a question: Colin's own, or an adaptation
+    -- of his answers (origin 'adapted', with the adapt_guard verdict).
+    CREATE TABLE answer_uses (
+        id INTEGER PRIMARY KEY,
+        question_id INTEGER NOT NULL REFERENCES questions (id) ON DELETE CASCADE,
+        origin TEXT NOT NULL CHECK (origin IN ('colin', 'adapted')),
+        source_ids TEXT NOT NULL DEFAULT '[]',
+        text TEXT NOT NULL,
+        guard TEXT,
+        accepted INTEGER,
+        cost_usd REAL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX answer_uses_q ON answer_uses (question_id);
+    """,
 ]
 
 
@@ -72,10 +122,11 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path)
+def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")  # the web app and the daily run share the file
     conn.execute("PRAGMA journal_mode = WAL")
     migrate(conn)
     return conn

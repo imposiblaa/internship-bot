@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Answer Studio{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <nav>
+    <strong>Answer Studio</strong>
+    <a href="/inbox" {% if nav == 'inbox' %}aria-current="page"{% endif %}>Inbox</a>
+    <a href="/tracker" {% if nav == 'tracker' %}aria-current="page"{% endif %}>Tracker</a>
+    <a href="/answers" {% if nav == 'answers' %}aria-current="page"{% endif %}>Answers</a>
+  </nav>
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

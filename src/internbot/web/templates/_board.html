@@ -1,0 +1,23 @@
+<div id="board" class="board">
+{% for key, label in APP_STATUSES %}
+  <section class="column">
+    <h2>{{ label }} <span class="count">{{ columns[key]|length }}</span></h2>
+    {% for a in columns[key] %}
+    <article class="card app">
+      <a class="title" href="/applications/{{ a.id }}">{{ a.title }}</a>
+      <div class="company">{{ a.company }}</div>
+      <div class="meta">
+        {% if a.nq %}{{ a.nq_done }}/{{ a.nq }} answers approved{% else %}no questions yet{% endif %}
+        {% if a.deadline %}· <span class="{% if a.deadline < today %}err{% endif %}">due {{ a.deadline }}</span>{% endif %}
+      </div>
+      <form hx-post="/applications/{{ a.id }}/status" hx-trigger="change" hx-target="#board" hx-swap="outerHTML">
+        <input type="hidden" name="view" value="board">
+        <select name="status" aria-label="Status">
+          {% for k, l in APP_STATUSES %}<option value="{{ k }}" {% if k == a.status %}selected{% endif %}>{{ l }}</option>{% endfor %}
+        </select>
+      </form>
+    </article>
+    {% endfor %}
+  </section>
+{% endfor %}
+</div>
