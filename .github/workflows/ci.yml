@@ -24,9 +24,11 @@ jobs:
       - name: smoke web app
         run: |
           # Plain `docker run` has no sidecar sysctl, so use an unprivileged port here.
+          # --retry-all-errors: before the app listens, Docker's port proxy resets the
+          # connection instead of refusing it, which --retry-connrefused doesn't retry.
           docker run -d --name studio -v "$PWD/ci-data:/data" -e INTERNBOT_PORT=8080 \
             -p 8080:8080 internbot:ci internbot serve --no-scheduler
-          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 \
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 \
             -H "Host: localhost" http://127.0.0.1:8080/healthz
           curl -fsS -H "Host: localhost" http://127.0.0.1:8080/inbox > /dev/null
           docker logs studio
