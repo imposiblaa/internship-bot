@@ -143,6 +143,31 @@ def add_question(conn: sqlite3.Connection, app_id: int, prompt: str,
     return cur.lastrowid
 
 
+def _prompt_key(prompt: str) -> str:
+    return " ".join(prompt.split()).casefold()
+
+
+def find_question(conn: sqlite3.Connection, app_id: int, prompt: str) -> sqlite3.Row | None:
+    """The question already queued for this application with the same prompt text."""
+    key = _prompt_key(prompt[:PROMPT_MAX])
+    for q in conn.execute("SELECT * FROM questions WHERE application_id = ? ORDER BY id",
+                          (app_id,)):
+        if _prompt_key(q["prompt"]) == key:
+            return q
+    return None
+
+
+def queue_question(conn: sqlite3.Connection, app_id: int, prompt: str,
+                   char_limit: int | None = None,
+                   field_hint: str | None = None) -> tuple[sqlite3.Row, bool]:
+    """Find-or-add, so running pass 1 twice doesn't queue a question twice.
+    Returns (question row, newly added)."""
+    existing = find_question(conn, app_id, (prompt or "").strip())
+    if existing is not None:
+        return existing, False
+    return get_question(conn, add_question(conn, app_id, prompt, char_limit, field_hint)), True
+
+
 def get_question(conn: sqlite3.Connection, qid: int) -> sqlite3.Row:
     q = conn.execute("SELECT * FROM questions WHERE id = ?", (qid,)).fetchone()
     if q is None:

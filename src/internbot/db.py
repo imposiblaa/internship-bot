@@ -115,6 +115,19 @@ MIGRATIONS = [
     );
     CREATE INDEX answer_uses_q ON answer_uses (question_id);
     """,
+    # 3: autofill (Phase 3). One row per fill_plan call: what was filled, flagged, paused.
+    # Holds field labels and actions only, never the typed values.
+    """
+    CREATE TABLE fill_runs (
+        id INTEGER PRIMARY KEY,
+        application_id INTEGER NOT NULL REFERENCES applications (id) ON DELETE CASCADE,
+        pass INTEGER NOT NULL CHECK (pass IN (1, 2)),
+        page_url TEXT,
+        fields TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX fill_runs_app ON fill_runs (application_id, id);
+    """,
 ]
 
 
