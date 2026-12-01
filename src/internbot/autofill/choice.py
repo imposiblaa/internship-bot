@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from collections.abc import Iterable, Sequence
 
 from ..schemas.profile import DECLINE
@@ -55,8 +56,9 @@ FUZZY_MARGIN = 0.05
 
 
 def norm(s: str) -> str:
-    """Lowercase, drop apostrophes, punctuation to spaces, collapse whitespace."""
-    s = s.lower().replace("’", "'").replace("'", "")
+    """Strip accents, lowercase, drop apostrophes, punctuation to spaces, collapse whitespace."""
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    s = s.lower().replace("'", "")
     s = re.sub(r"[^a-z0-9]+", " ", s)
     return " ".join(s.split())
 
