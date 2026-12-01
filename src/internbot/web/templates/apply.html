@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set nav = 'tracker' %}
+{% block title %}Fill: {{ a.company }} · Answer Studio{% endblock %}
+{% block main %}
+<section class="apply-sheet">
+  <p class="banner"><strong>Fill sheet for application #{{ a.id }}.</strong>
+    Facts come only from this page. Leave anything not listed here blank.
+    Paste approved answers word for word. Never click Submit; Colin does that.</p>
+  <h1>{{ a.title }} · {{ a.company }}</h1>
+  {% set u = http_url(a.url) %}
+  <p class="meta">Status: {{ a.status }}{% if u %} · posting: <a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ u }}</a>{% endif %}
+    · <a href="/applications/{{ a.id }}">workspace</a></p>
+
+  <h2>Resume</h2>
+  {% if resume %}<p><a href="/resume/latest.pdf">{{ resume.filename }}</a> <span class="muted">(sha256 {{ resume.sha256[:12] }}…)</span></p>
+  {% else %}<p class="warn">No resume PDF in data/resume/. Leave the upload empty.</p>{% endif %}
+
+  <h2>Profile facts</h2>
+  {% if profile_error %}<p class="err pre">{{ profile_error }}</p>{% endif %}
+  <table class="facts">
+    <thead><tr><th>Field</th><th>Value</th></tr></thead>
+    <tbody>
+    {% for section, path, value in facts %}
+      <tr><td><code>{{ path }}</code></td><td>{{ value }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if missing %}
+  <p class="warn">Not in the profile (leave these blank and flag them): {{ missing|join(", ") }}</p>
+  {% endif %}
+  <p class="muted">EEO values: "decline" means pick the form's decline-to-answer option. If no option
+    matches, leave it blank.</p>
+
+  <h2>Open-ended questions</h2>
+  {% for q in questions %}
+  <div class="card">
+    <div class="prompt pre">{{ q.prompt }}</div>
+    {% if q.status == 'approved' %}
+      <div class="meta">Approved answer, {{ q.approved_text|length }} characters{% if q.char_limit %} (limit {{ q.char_limit }}){% endif %}. Paste exactly:</div>
+      <div class="approved pre" id="answer-{{ q.id }}">{{ q.approved_text }}</div>
+    {% else %}
+      <div class="warn">Not ready. Leave this field empty.</div>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">No questions queued yet. Any open-ended field: leave it empty and add it to the
+    <a href="/applications/{{ a.id }}">workspace</a>.</p>
+  {% endfor %}
+</section>
+{% endblock %}
