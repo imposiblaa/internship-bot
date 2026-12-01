@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "internbot": {
+      "type": "http",
+      "url": "http://internships/mcp"
+    }
+  }
+}

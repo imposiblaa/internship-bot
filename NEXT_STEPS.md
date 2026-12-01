@@ -11,6 +11,13 @@ The Docker image has **not** been built yet (no Docker on the dev laptop; CI wil
 `claude` CLI with placeholder text (accepted, $0.03). Not yet viewed in a real browser.
 Merge order: `phase-0-1-discovery` first, then this branch.
 
+**Phase 3 (autofill) is built** on branch `phase-3-autofill` (off `main`): EEO/choice
+matcher, `fill_plan` field planner, app tools over MCP (`/mcp` in the web app, or
+`internbot mcp` over stdio), the `/apply/<id>` fill sheet, `/resume/latest.pdf`, and the
+`/apply-pass1` / `/apply-pass2` slash commands. Tested against a local fixture form only
+(pytest, plus one scripted run in a real Chrome against it). **Not yet tried with Claude
+in Chrome or on any real application.**
+
 Tasks are tagged **[Colin]** (needs a human decision or credentials) or **[Agent]** (can be
 picked up from this file alone). Agent tasks list their dependencies.
 
@@ -190,19 +197,44 @@ the prompt. Claude may name the gap but never fills it.
 There's no answer library yet; the app starts empty. The "nothing fits" flow (§7.5) is
 what gets used at first.
 
-## 4. Phase 3: autofill (later)
+## 4. Phase 3: autofill (built; see README "Autofill")
 
-- **[Agent] EEO / choice matcher** (pure function, can start any time): map a profile
-  value (e.g. `decline`, `"Asian"`, `false`) onto a form's option list. Normalize case and
-  punctuation, use a synonym table (decline ≈ "I don't wish to answer" ≈ "Prefer not to
-  say" ≈ "Decline to self-identify"; yes/no ≈ true/false), then `difflib` similarity with a
-  high threshold. **Exactly one confident match or return None** (the caller leaves it
-  blank and flags it). Table-driven tests with real-world option wordings.
-- **[Agent] App tools** (MCP server or CLI): `get_profile`, `add_postings`, `list_inbox`,
-  `queue_question`, `get_answer`, `log_status`. `get_answer` returns only `approved` text.
-- **[Agent] `/apply/<id>` fallback page**: profile + approved answers on one plain page.
-- **[Colin]** Laptop setup: native Windows Claude Code, Chrome extension, Tailscale. Try
-  3 applications while watching every step.
+### What was built (branch `phase-3-autofill`)
+
+| Path | What |
+| --- | --- |
+| `autofill/choice.py` | Profile value → one form option, or None. Exact → decline wordings → yes/no → synonym groups → phrase containment (same negation) → near-identical text. Two plausible options = None |
+| `autofill/fields.py` | `FormField` (what Claude read) → `FieldPlan` action. Pause rules first (password, signature, attest, consent, SSN/bank/DOB, account, CAPTCHA), then file inputs, textareas/long questions → `open_ended`, then the ordered label `RULES` table → profile path, then `short_answers` slugs. Unknown = `leave_blank` with a note |
+| `autofill/service.py` | `Tools`: the MCP tools as plain functions. `fill_plan` queues `open_ended` fields via `workflow.queue_question` (find-or-add by prompt) and returns approved text as `paste_answer` in pass 2; logs a `fill_runs` row (labels + actions, never values) |
+| `mcp_server.py` | `MCPServer` (mcp SDK 2.x) wrapping `Tools`; stateless JSON streamable HTTP mounted at `/mcp` in `web/app.py` |
+| `db.MIGRATIONS[2]` | `fill_runs` |
+| `.claude/commands/apply-pass{1,2}.md`, `.mcp.json` | The laptop runbook |
+| `tests/fixtures/application_form.html` | Made-up Greenhouse-shaped form for tests and local demos |
+
+Design decisions worth knowing:
+- Claude in Chrome never decides a factual value. It reports fields; code answers.
+  Adding a field type = a new `RULES` entry + a test in `tests/test_fields.py`.
+- Question prompts for matching pass 1 ↔ pass 2 = label + help text, whitespace/case
+  normalized. If a site rewords a label between visits, pass 2 queues a new question.
+- `/mcp` is exempt from the HX-Request guard but needs `Content-Type: application/json`
+  and no foreign `Origin` (`tests/test_mcp.py::test_http_mcp_guards`).
+
+### Phase 3 follow-ups
+
+- **[Colin] Laptop setup:** native Windows Claude Code, Chrome + the Claude extension,
+  Tailscale. Start `claude --chrome` in a clone of this repo and approve the `internbot`
+  MCP server from `.mcp.json`. If the app runs on port 8080, edit the URL there.
+- **[Colin] Add a resume PDF** to `data/resume/` and fill in `short_answers` for the
+  common short questions (how did you hear, etc.).
+- **[Colin] Try 3 real applications** with `/apply-pass1 <id>` while watching every step,
+  then `/apply-pass2 <id>`. Expect label rules to need tuning; send an agent the field
+  labels that were flagged but shouldn't have been.
+- **[Colin] Decide:** Simplify Copilot for facts vs pure Claude autofill (still open).
+- **[Agent] Workday:** multi-page, account per company. Untested; the pause rules stop at
+  account creation. Needs a fixture once Colin has a real example.
+- **[Agent] Label-rule tuning** from real flagged fields (`fill_runs.fields` keeps them).
+- **[Agent] Dates:** `<input type=date>` for graduation is flagged (profile has only
+  year-month). Decide on a day convention with Colin if this shows up often.
 
 ## 5. Phase 4: automation (later)
 
