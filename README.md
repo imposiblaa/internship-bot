@@ -89,6 +89,33 @@ ready"), `log_status`. None of them can approve an answer.
 body (a web page can't send one cross-site without a CORS preflight) and rejects any
 foreign `Origin`. The Host allow-list still applies.
 
+## Email status updates (Phase 4)
+
+Confirmation, rejection, interview, assessment and offer emails become **suggested** status
+changes on the Tracker page. Nothing moves until you click **Apply** (or **Dismiss**).
+The server never touches Gmail and holds no passwords; emails come in two ways:
+
+- `/check-email [days]` in Claude Code on the laptop (default 14 days): Claude searches your
+  Gmail with its Gmail connector and calls the `report_email` MCP tool once per application
+  email. It only reads: never replies, deletes, labels, or clicks links, and never calls
+  `log_status` itself.
+- **Paste an email** on the Tracker page (sender, subject, body).
+
+Everything is code (`emails.py`, no LLM). Fixed phrases pick the kind (a rejection that
+also thanks you for applying is a rejection). The company name (ignoring Inc/LLC/Corp,
+whole words only; short or common names only from the sender) picks the application; when
+two match, you pick it in the Tracker. Suggestions never move an application backwards (a
+late confirmation for an app in Interview suggests nothing). Only the sender, subject and
+a 300-character snippet are stored, deduped by Gmail message id. Email text is untrusted:
+shown escaped, links never rendered.
+
+| Kind | Suggests |
+| --- | --- |
+| confirmation | Submitted |
+| interview, assessment, offer | Interview |
+| rejection | Closed |
+| other | nothing |
+
 ## Data
 
 Everything personal lives in `./data` (git-ignored here; make it its own private repo):
