@@ -12,6 +12,7 @@ dependencies = [
     "jinja2>=3.1",
     "python-multipart>=0.0.12",
     "mcp>=2.3,<3",
+    "ruamel-yaml>=0.18",
 ]
 
 [project.scripts]
