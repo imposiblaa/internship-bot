@@ -26,6 +26,9 @@
     </form>
     <span class="saved"></span>
   </div>
+  <div class="company-research"><strong>Company research</strong>
+    <div hx-get="/applications/{{ a.id }}/research?view=line" hx-trigger="load" hx-swap="outerHTML"><span class="muted">loading…</span></div>
+  </div>
   <p class="meta"><a href="/apply/{{ a.id }}">Fill sheet</a> (profile + approved answers on one page, for Claude in Chrome)</p>
   {% if fill %}
   <details class="card fill-run" {% if fill.flagged or fill.paused or fill.mismatched %}open{% endif %}>

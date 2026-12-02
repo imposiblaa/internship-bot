@@ -1,0 +1,26 @@
+{# Talking points (PLAN §8): fragments to think about, never text to paste. No copy or insert button. #}
+<h3>Talking points <span class="muted">· ideas to cover, not text to paste</span></h3>
+
+<h4>Company research</h4>
+{% include "_research.html" %}
+
+<h4>Your own material</h4>
+{% if own.projects %}
+<ul>
+  {% for p in own.projects %}<li>{{ p.heading }} <span class="muted">· {{ p.matched|join(", ") }}</span></li>{% endfor %}
+</ul>
+{% elif own.has_projects %}
+<p class="muted">No project in resume/projects.md shares words with this prompt.</p>
+{% else %}
+<p class="muted">Add resume/projects.md (one “## ” heading per project) to see which projects fit.</p>
+{% endif %}
+{% if own.tags %}
+<div class="chips">answers tagged
+  {% for t, n in own.tags %}<a class="chip" href="/answers?tag={{ t|urlencode }}" target="_blank">{{ t }} ({{ n }})</a>{% endfor %}
+</div>
+{% endif %}
+
+<h4>The prompt itself</h4>
+<ul>
+  {% for part in parts %}<li>{{ part }}</li>{% endfor %}
+</ul>

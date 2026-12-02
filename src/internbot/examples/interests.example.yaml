@@ -44,7 +44,8 @@ scoring:
   max_postings_per_run: 150    # cap on Claude calls per daily run
   concurrency: 3
   model: haiku                 # cheap and plenty for scoring; null = CLI default
-  research_depth_default: light
+  research_depth_default: light   # company research for talking points: light | standard | deep
+  research_runs_per_day: 5       # cap on company research runs (web search) per 24 hours
 
 # Company career boards. slug = the board name in the ATS URL, e.g.
 #   boards.greenhouse.io/<slug>, jobs.lever.co/<slug>, jobs.ashbyhq.com/<slug>

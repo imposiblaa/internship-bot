@@ -70,3 +70,8 @@ table.facts code { font-size: .85rem; color: var(--muted); }
 .emails { margin: .5rem 0 1rem; max-width: 48rem; }
 .emails .card.email .title { font-weight: 600; overflow-wrap: anywhere; }
 .emails .card.email .meta { overflow-wrap: anywhere; }
+
+/* Phase 4: company research + talking points */
+.talking-points h4 { margin: .5rem 0 .25rem; font-size: .85rem; }
+.talking-points ul, .research ul.points { margin: .25rem 0; padding-left: 1.1rem; }
+.company-research { margin: .5rem 0; }

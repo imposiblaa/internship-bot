@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
-from . import adapt_guard
+from . import adapt_guard, research
 from .db import now
 from .library import Library, LibraryError
 
@@ -275,6 +275,17 @@ def _set_approved(conn: sqlite3.Connection, qid: int, text: str, use_id: int,
         _sync_app_status(conn, app_id)
 
 
+def _check_talking_points(conn: sqlite3.Connection, q: sqlite3.Row, text: str) -> None:
+    """Talking points are ideas, never answer text (PLAN §8): refuse a copied run."""
+    company, _ = posting_names(conn, q["application_id"])
+    points = [p["text"] for p in research.latest_points(conn, company)]
+    copies = adapt_guard.talking_point_copies(text, points)
+    if copies:
+        raise WorkflowError(
+            f"your text copies a talking point word for word (“{copies[0].text}”). "
+            "Talking points are ideas to cover, not text to paste; put it in your own words.")
+
+
 def approve_own_text(conn: sqlite3.Connection, lib: Library, qid: int, text: str,
                      *, based_on_use_id: int | None = None) -> Approval:
     """Approve text Colin wrote or edited himself in the writing box."""
@@ -289,6 +300,7 @@ def approve_own_text(conn: sqlite3.Connection, lib: Library, qid: int, text: str
                           (qid,)).fetchall():
         if " ".join(u["text"].split()) == norm and not _passes(conn, lib, qid, u):
             raise WorkflowError("this is a rejected proposal; edit it yourself first")
+    _check_talking_points(conn, q, text)
     source_ids: list[str] = []
     if based_on_use_id is not None:
         source_ids = json.loads(get_use(conn, qid, based_on_use_id)["source_ids"])

@@ -103,8 +103,8 @@
     </form>
   </section>
 
-  <aside class="talking-points muted">
-    Talking points (company research) come in Phase 4. They will be fragments only, with sources, and no insert button.
+  <aside class="talking-points" hx-get="/questions/{{ q.id }}/talking-points" hx-trigger="load" hx-swap="innerHTML">
+    <span class="muted">loading talking points…</span>
   </aside>
 
   <details class="tools">
