@@ -286,8 +286,9 @@ def parse_cli_output(returncode: int, stdout: str, stderr: str) -> ResearchOutco
     cost = out.get("total_cost_usd")
     cost = float(cost) if isinstance(cost, (int, float)) else None
     if out.get("is_error") or out.get("subtype") != "success":
+        detail = out.get("result") if isinstance(out.get("result"), str) else out.get("subtype")
         return ResearchOutcome([], cost_usd=cost,
-                               error=f"exit {returncode}: claude error ({out.get('subtype')})")
+                               error=f"exit {returncode}: claude error ({str(detail)[:200]})")
     so = out.get("structured_output")
     if not isinstance(so, dict):
         return ResearchOutcome([], cost_usd=cost, error="no structured_output in result")
