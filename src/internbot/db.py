@@ -339,10 +339,12 @@ def save_score(conn: sqlite3.Connection, posting_id: int, s: PostingScore,
     with conn:
         conn.execute(
             """INSERT OR REPLACE INTO scores (posting_id, score, matched_interests,
-               eligibility_flags, reason, model, cost_usd, scored_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+               eligibility_flags, reason, model, cost_usd, scored_at, with_description)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                       (SELECT description IS NOT NULL AND description != ''
+                        FROM postings WHERE id = ?))""",
             (posting_id, s.score, json.dumps(s.matched_interests), json.dumps(s.eligibility_flags),
-             s.reason, model, cost_usd, now()),
+             s.reason, model, cost_usd, now(), posting_id),
         )
         conn.execute(
             "UPDATE postings SET stage = 'scored', score_attempts = score_attempts + 1 WHERE id = ?",
@@ -368,3 +370,24 @@ def row_to_posting(r: sqlite3.Row) -> Posting:
         sponsorship=r["sponsorship"], category=r["category"], description=r["description"],
         posted_at=r["posted_at"],
     )
+
+
+# --- run history (migration #4) --------------------------------------------------
+
+def start_run(conn: sqlite3.Connection) -> int:
+    with conn:
+        return conn.execute("INSERT INTO runs (started_at) VALUES (?)", (now(),)).lastrowid
+
+
+def finish_run(conn: sqlite3.Connection, run_id: int, report, error: str | None = None) -> None:
+    """Store a pipeline.RunReport (duck-typed to avoid an import cycle)."""
+    with conn:
+        conn.execute(
+            """UPDATE runs SET finished_at = ?, fetched = ?, new = ?, deactivated = ?,
+               filtered = ?, duplicates = ?, queued = ?, scored = ?, score_failures = ?,
+               rescored = ?, cost_usd = ?, backlog = ?, error = ? WHERE id = ?""",
+            (now(), json.dumps(report.fetched), report.new, report.deactivated, report.filtered,
+             report.duplicates, report.queued, report.scored, report.score_failures,
+             report.rescored, report.cost_usd, report.backlog,
+             error[:500] if error else None, run_id),
+        )

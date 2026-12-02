@@ -111,6 +111,18 @@ def cmd_inbox(root: Path, *, lanes: list[str], limit: int) -> int:
     return 0
 
 
+def cmd_status(root: Path, runs: int) -> int:
+    from . import status
+
+    conn = db.connect(root / "tracker.db")
+    try:
+        for line in status.lines(status.gather(conn, runs=runs)):
+            print(line)
+    finally:
+        conn.close()
+    return 0
+
+
 def next_run(now: datetime, hh: int, mm: int) -> datetime:
     target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
     return target if target > now else target + timedelta(days=1)
@@ -133,6 +145,26 @@ def _safe_run(root: Path) -> None:
         cmd_run(root, fetch=True, score=True, limit=None, refilter=False)
     except Exception:  # noqa: BLE001 - the daemon must survive a bad day
         log.exception("run failed")
+    try:
+        daily_extras(root)
+    except Exception:  # noqa: BLE001
+        log.exception("daily extras failed")
+
+
+def daily_extras(root: Path) -> None:
+    """After the discovery run: deadline pushes, and the weekly interests.yaml proposals."""
+    from . import reminders, tuning
+
+    conn = db.connect(root / "tracker.db")
+    try:
+        n = reminders.send_due_pushes(conn)
+        if n:
+            log.info("sent %d deadline reminders", n)
+        if tuning.due_for_weekly(conn):
+            res = tuning.propose(conn, root)
+            log.info("weekly tuning: %s", res.summary())
+    finally:
+        conn.close()
 
 
 def cmd_serve(root: Path, host: str, port: int, at: str, scheduler: bool) -> int:
@@ -183,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--at", default=os.environ.get("INTERNBOT_RUN_AT", "07:00"),
                    help="HH:MM local time (set TZ); default $INTERNBOT_RUN_AT or 07:00")
     d.add_argument("--run-now", action="store_true")
+    st = sub.add_parser("status", help="run history, source errors, backlog, deadlines")
+    st.add_argument("-n", type=int, default=10, help="runs to show")
     sub.add_parser("mcp", help="the app's tools for Claude Code, over stdio (local dev; "
                                "`serve` also serves them at /mcp)")
     args = p.parse_args(argv)
@@ -202,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_serve(root, args.host, args.port, args.at, not args.no_scheduler)
         case "mcp":
             return cmd_mcp(root)
+        case "status":
+            return cmd_status(root, args.n)
         case "daemon":
             return cmd_daemon(root, args.at, args.run_now)
     return 2
