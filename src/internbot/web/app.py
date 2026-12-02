@@ -134,7 +134,24 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     lib = Library(root / "answers")
 
+    def nav_counts() -> dict[str, int]:
+        """Little badges in the top bar: what's waiting on Colin."""
+        try:
+            c = db.connect(root / "tracker.db")
+        except sqlite3.Error:
+            return {}
+        try:
+            one = lambda q: c.execute(q).fetchone()[0]  # noqa: E731
+            return {"questions": one("SELECT COUNT(*) FROM questions WHERE status != 'approved'"),
+                    "emails": one("SELECT COUNT(*) FROM email_events WHERE status = 'open'"),
+                    "tuning": one("SELECT COUNT(*) FROM tuning_proposals WHERE status = 'open'"),
+                    "errors": one("SELECT COUNT(*) FROM fetch_state WHERE last_error IS NOT NULL")}
+        finally:
+            c.close()
+
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        if not name.startswith("_"):
+            ctx.setdefault("nav_counts", nav_counts())
         return templates.TemplateResponse(request, name, ctx)
 
     def interests_or_none():

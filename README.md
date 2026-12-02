@@ -4,7 +4,9 @@ Local-first internship search assistant. See [PLAN.md](PLAN.md) for the design a
 [CLAUDE.md](CLAUDE.md) for the rules every Claude session follows.
 
 **Built so far: Phase 0 (data files + schemas), Phase 1 (discovery), Phase 2 (Answer Studio),
-Phase 3 (autofill tools; not yet tried on a real application).**
+Phase 3 (autofill tools; not yet tried on a real application), Phase 4 (automation: run
+history, deadline reminders, weekly tuning, email → status, question families, company
+research and talking points).**
 
 ## How discovery works
 
@@ -89,6 +91,36 @@ ready"), `log_status`. None of them can approve an answer.
 body (a web page can't send one cross-site without a CORS preflight) and rejects any
 foreign `Origin`. The Host allow-list still applies.
 
+## Phase 4 screens
+
+| Screen | What you do there |
+| --- | --- |
+| **Questions** | Every open question across applications, grouped into families (project, why this company, teamwork, challenge...). The longest-limit question in each family is marked **answer first**; company-specific prompts are flagged |
+| **Tuning** | Skip reasons as a chart, and Claude's proposed `interests.yaml` edits. **Accept** writes the one edit (comments kept, file re-validated); deal-breaker edits re-filter unscored postings |
+| **Status** | Run history, failing sources, scoring backlog, Claude cost for the week, deadlines, and what's waiting on you. Same as `internbot status` |
+| **Due soon** | A strip on the Inbox and Tracker for unsubmitted applications due within 7 days |
+
+**Weekly tuning** runs after the daily run once a week when there are 3+ new skips (or
+**Propose now**). Claude (tools off, schema-constrained, posting titles escaped) may only
+propose `add`/`remove` on known list paths; code drops anything else (value already there,
+not there to remove, evidence that isn't one of your skipped postings).
+
+**Help me think** (when nothing in your library fits): up to 3 short questions from Claude,
+checked in code (each ends in "?", at most 15 words, no first person). **Check typos** lists
+misspelled words that are really in your text with a one-word fix; you make the fix.
+
+**Deadline pushes (optional):** set `INTERNBOT_NTFY_URL` to an [ntfy](https://ntfy.sh)
+topic URL (self-hosted, or `https://ntfy.sh/<long-random-topic>`). The daily run sends one
+push per application at 3 days, 1 day and on the day: company, role, deadline and answer
+count only.
+
+**Re-scoring:** a posting scored from its title alone is re-scored once when a description
+shows up later.
+
+**Demo data:** `uv run python scripts/seed_demo.py /tmp/internbot-demo` fills a scratch dir
+with made-up postings, applications, questions, emails and runs, so every screen has
+something on it. Then `uv run internbot --data /tmp/internbot-demo serve --no-scheduler`.
+
 ## Email status updates (Phase 4)
 
 Confirmation, rejection, interview, assessment and offer emails become **suggested** status
@@ -159,6 +191,7 @@ internbot validate                # check YAML + answers, list missing profile f
 internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + daily run
 internbot run [--no-score] [--max N] [--refilter] [--no-fetch]
 internbot inbox [--lane strong|stretch|skip] [-n 25]
+internbot status [-n 10]                         # runs, failing sources, backlog, deadlines
 internbot daemon [--at 07:00] [--run-now]        # daily run only, no web app
 internbot mcp                                    # app tools over stdio (local dev)
 ```

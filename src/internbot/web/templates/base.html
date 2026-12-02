@@ -11,13 +11,14 @@
 <body>
 <header class="top">
   <nav>
-    <strong>Answer Studio</strong>
-    <a href="/inbox" {% if nav == 'inbox' %}aria-current="page"{% endif %}>Inbox</a>
-    <a href="/questions" {% if nav == 'questions' %}aria-current="page"{% endif %}>Questions</a>
-    <a href="/tracker" {% if nav == 'tracker' %}aria-current="page"{% endif %}>Tracker</a>
-    <a href="/answers" {% if nav == 'answers' %}aria-current="page"{% endif %}>Answers</a>
-    <a href="/tuning" {% if nav == 'tuning' %}aria-current="page"{% endif %}>Tuning</a>
-    <a href="/status" {% if nav == 'status' %}aria-current="page"{% endif %}>Status</a>
+    {% set nc = nav_counts or {} %}
+    <a class="brand" href="/inbox"><span class="logo">AS</span><span class="name">Answer Studio</span></a>
+    <a class="tab" href="/inbox" {% if nav == 'inbox' %}aria-current="page"{% endif %}>Inbox</a>
+    <a class="tab" href="/questions" {% if nav == 'questions' %}aria-current="page"{% endif %}>Questions{% if nc.questions %} <span class="dot">{{ nc.questions }}</span>{% endif %}</a>
+    <a class="tab" href="/tracker" {% if nav == 'tracker' %}aria-current="page"{% endif %}>Tracker{% if nc.emails %} <span class="dot">{{ nc.emails }}</span>{% endif %}</a>
+    <a class="tab" href="/answers" {% if nav == 'answers' %}aria-current="page"{% endif %}>Answers</a>
+    <a class="tab" href="/tuning" {% if nav == 'tuning' %}aria-current="page"{% endif %}>Tuning{% if nc.tuning %} <span class="dot">{{ nc.tuning }}</span>{% endif %}</a>
+    <a class="tab" href="/status" {% if nav == 'status' %}aria-current="page"{% endif %}>Status{% if nc.errors %} <span class="dot warn">!</span>{% endif %}</a>
   </nav>
 </header>
 <main>
