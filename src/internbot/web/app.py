@@ -24,6 +24,7 @@ import logging
 import os
 import random
 import sqlite3
+import threading
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
@@ -37,7 +38,7 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import adapt, adapt_guard, db, workflow
+from .. import adapt, adapt_guard, db, research, talking_points, workflow
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
 from ..config import ConfigError, load_interests, load_profile
@@ -498,7 +499,88 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                       form=form, uses=uses_by_answer(conn).get(answer_id, []))
 
     # --- Phase 4: company research + talking points (research.py) ---------------
-    # (research routes go here)
+    # Research runs in a background thread; the panel polls until it's done.
+    # Tests swap research_spawn for a synchronous call and research_runner for a fake.
+    app.state.research_runner = runner
+    app.state.research_spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
+
+    def app_posting(conn: sqlite3.Connection, aid: int) -> sqlite3.Row | None:
+        return conn.execute(
+            """SELECT a.id, p.company, p.title, p.description FROM applications a
+               JOIN postings p ON p.id = a.posting_id WHERE a.id = ?""", (aid,)).fetchone()
+
+    def research_ctx(conn: sqlite3.Connection, a: sqlite3.Row, *, view: str = "panel",
+                     error: str | None = None) -> dict:
+        interests, _ = interests_or_none()
+        view = "line" if view == "line" else "panel"
+        company = a["company"]
+        cur = research.latest(conn, company)
+        done = research.latest_done(conn, company)
+        points = []
+        for p in json.loads(done["points"]) if done else []:
+            url = _http_url(p.get("source_url"))
+            points.append({**p, "url": url, "host": urlsplit(url).hostname if url else None})
+        age = research.age_days(done) if done else None
+        return {
+            "aid": a["id"], "company": company, "view": view, "error": error,
+            "running": cur is not None and cur["status"] == "running",
+            "run_depth": cur["depth"] if cur is not None else None,
+            "failed": cur if cur is not None and cur["status"] == "failed" else None,
+            "done": done, "points": points, "age_days": age,
+            "stale": age is not None and age >= research.REUSE_DAYS,
+            "next_depth": research.next_depth(done["depth"]) if done else None,
+            "depth": research.default_depth(interests, company),
+        }
+
+    @app.get("/applications/{aid}/research")
+    def research_panel(request: Request, conn: Conn, aid: int, view: str = "panel"):
+        a = app_posting(conn, aid)
+        if a is None:
+            return PlainTextResponse(f"no application #{aid}", status_code=404)
+        return render(request, "_research.html", **research_ctx(conn, a, view=view))
+
+    @app.post("/applications/{aid}/research")
+    def research_start(request: Request, conn: Conn, aid: int,
+                       deeper: Annotated[str, Form()] = "", view: Annotated[str, Form()] = "panel"):
+        a = app_posting(conn, aid)
+        if a is None:
+            return PlainTextResponse(f"no application #{aid}", status_code=404)
+        interests, _ = interests_or_none()
+        try:
+            st = research.start(conn, a["company"], deeper=bool(deeper.strip()),
+                                interests=interests)
+        except research.ResearchError as e:
+            return render(request, "_research.html",
+                          **research_ctx(conn, a, view=view, error=str(e)))
+        if st.started:
+            # Only Colin's keywords that the posting mentions go to the run, never its text.
+            keywords = research.posting_keywords(a["title"], a["description"], interests)
+            model = interests.scoring.model if interests else None
+            title, rid, run = a["title"], st.row_id, app.state.research_runner
+
+            def job() -> None:
+                c = db.connect(root / "tracker.db", check_same_thread=False)
+                try:
+                    research.execute(c, rid, title, keywords, model=model, runner=run)
+                finally:
+                    c.close()
+            app.state.research_spawn(job)
+        resp = render(request, "_research.html", **research_ctx(conn, a, view=view))
+        resp.headers["HX-Trigger"] = "research-started"
+        return resp
+
+    @app.get("/questions/{qid}/talking-points")
+    def question_talking_points(request: Request, conn: Conn, qid: int):
+        try:
+            q = workflow.get_question(conn, qid)
+        except workflow.WorkflowError as e:
+            return PlainTextResponse(str(e), status_code=404)
+        a = app_posting(conn, q["application_id"])
+        answers, _ = lib.load()
+        return render(request, "_talking_points.html", q=q,
+                      parts=talking_points.prompt_parts(q["prompt"]),
+                      own=talking_points.own_material(root, q["prompt"], answers),
+                      **research_ctx(conn, a))
 
     # --- Phase 4: email -> status suggestions (emails.py) -----------------------
     # (email routes go here)
