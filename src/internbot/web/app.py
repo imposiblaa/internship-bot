@@ -502,7 +502,67 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     # (research routes go here)
 
     # --- Phase 4: email -> status suggestions (emails.py) -----------------------
-    # (email routes go here)
+    # The Tracker includes _email_suggestions.html, which loads itself from
+    # /emails/panel. Apply/Dismiss re-render the panel and swap #board out of band.
+
+    from .. import emails
+
+    def email_panel(request: Request, conn: sqlite3.Connection, *, error: str | None = None,
+                    notice: str | None = None, board: bool = False) -> HTMLResponse:
+        apps = conn.execute(
+            """SELECT a.id, a.status, p.company, p.title FROM applications a
+               JOIN postings p ON p.id = a.posting_id
+               ORDER BY p.company COLLATE NOCASE, p.title, a.id""").fetchall()
+        resp = render(request, "_email_suggestions.html", email_loaded=True,
+                      email_events=emails.open_events(conn), email_apps=apps,
+                      email_error=error, email_notice=notice,
+                      status_labels=dict(workflow.APP_STATUSES))
+        if board:
+            html_ = templates.get_template("_board.html").render(request=request,
+                                                                **board_ctx(conn))
+            html_ = html_.replace('<div id="board"', '<div id="board" hx-swap-oob="true"', 1)
+            resp = HTMLResponse(resp.body.decode() + html_)
+        return resp
+
+    @app.get("/emails/panel")
+    def email_panel_get(request: Request, conn: Conn):
+        return email_panel(request, conn)
+
+    @app.post("/emails/paste")
+    def email_paste(request: Request, conn: Conn, sender: Annotated[str, Form()] = "",
+                    subject: Annotated[str, Form()] = "", body: Annotated[str, Form()] = ""):
+        try:
+            e, new = emails.report(conn, sender, subject, body,
+                                   received_at=None, message_id=None)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn, notice=None if new else "Already added.")
+
+    @app.post("/emails/{eid}/application")
+    def email_application(request: Request, conn: Conn, eid: int,
+                          application_id: Annotated[str, Form()] = ""):
+        aid = int(application_id) if application_id.strip().isdigit() else None
+        try:
+            emails.set_application(conn, eid, aid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn)
+
+    @app.post("/emails/{eid}/apply")
+    def email_apply(request: Request, conn: Conn, eid: int):
+        try:
+            emails.apply(conn, eid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn, board=True)
+
+    @app.post("/emails/{eid}/dismiss")
+    def email_dismiss(request: Request, conn: Conn, eid: int):
+        try:
+            emails.dismiss(conn, eid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn)
 
     # --- Phase 4: run history, deadlines, tuning, question families -------------
     def model_or_none() -> str | None:

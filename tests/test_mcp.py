@@ -25,7 +25,8 @@ INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                    "clientInfo": {"name": "test", "version": "0"}}}
 TOOLS = {"get_profile", "get_resume", "list_inbox", "add_postings", "list_applications",
-         "get_application", "fill_plan", "queue_question", "get_answer", "log_status"}
+         "get_application", "fill_plan", "queue_question", "get_answer", "log_status",
+         "report_email"}
 
 
 def payload(result) -> dict:

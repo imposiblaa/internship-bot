@@ -22,7 +22,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .. import db, workflow
+from .. import db, emails, workflow
 from ..config import ConfigError, load_interests, load_profile
 from ..models import Posting
 from ..schemas.score import lane_for
@@ -315,3 +315,25 @@ class Tools:
         if pass_number == 2:
             out["mismatches"] = mismatches
         return out
+
+    # --- emails (Phase 4) ----------------------------------------------------------------
+
+    def report_email(self, sender: str, subject: str, body: str, received_at: str | None = None,
+                     message_id: str | None = None) -> dict:
+        """Store one application email as a suggested status change. Changes nothing
+        else: Colin applies or dismisses it in the Tracker."""
+        conn = self._conn()
+        try:
+            e, new = emails.report(conn, sender, subject, body, received_at, message_id)
+        except emails.EmailError as err:
+            raise ToolError(str(err)) from None
+        finally:
+            conn.close()
+        return {"event_id": e["id"], "new": new, "kind": e["kind"],
+                "application_id": e["application_id"],
+                "application": (f"{e['company']} · {e['title']}"
+                                if e["application_id"] is not None else None),
+                "suggested_status": e["suggestion"],
+                "next": "Nothing changed yet. Colin applies or dismisses this in the Tracker "
+                        "(http://internships/tracker)."
+                        + ("" if new else " (Already reported: no-op.)")}
