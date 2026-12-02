@@ -123,8 +123,10 @@ def company_key(company: str) -> str:
 
 
 def _kw_pattern(kw: str) -> re.Pattern:
-    # Whole-word-ish match that also works for "c++", "c#", "verilog/vhdl".
-    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(kw.lower()) + r"(?![A-Za-z0-9])")
+    # Whole-word-ish match that also works for "C++" and "C#". All-caps keywords
+    # (IT, ARM, C) are acronyms and match case-sensitively, so "it" doesn't count.
+    flags = 0 if kw.isupper() else re.I
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(kw) + r"(?![A-Za-z0-9+#])", flags)
 
 
 def posting_keywords(title: str | None, description: str | None,
@@ -136,7 +138,7 @@ def posting_keywords(title: str | None, description: str | None,
     """
     if interests is None:
         return []
-    hay = f"{title or ''}\n{description or ''}".lower()
+    hay = f"{title or ''}\n{description or ''}"
     kws = [k for g in (*interests.core, *interests.stretch) for k in g.keywords]
     kws += list(interests.nice_to_have)
     out: list[str] = []

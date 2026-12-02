@@ -89,6 +89,29 @@ ready"), `log_status`. None of them can approve an answer.
 body (a web page can't send one cross-site without a CORS preflight) and rejects any
 foreign `Origin`. The Host allow-list still applies.
 
+## Company research and talking points
+
+Each question in the workspace has a talking-points panel (PLAN §8) with three parts,
+all fragments to think about, never text to paste (there's no copy or insert button):
+
+- **Company research:** "Research <company>" starts one `claude -p` run with only
+  `WebSearch,WebFetch` (no MCP servers, empty temp dir, `--max-turns` and
+  `--max-budget-usd` per depth). Claude gets the company name, the role title and
+  which of *your* interests.yaml keywords the posting mentions, matched in code; the
+  posting text itself never goes in. It returns points (`team`/`news`/`tech`/`values`,
+  each with a source link) that are re-checked in code: at most 10 words, no first
+  person, not a sentence, http(s) source, max 12. Bad points are dropped.
+  Depths: light (3-4 searches, 2-3 pages), standard (~8/5), deep (~15/10). The default
+  is `scoring.research_depth_default`, or a watchlist entry's `research_depth`.
+  Results are saved per company and reused for 30 days; "Dig deeper" reruns one depth up.
+  `scoring.research_runs_per_day` (default 5) caps runs per rolling 24 hours.
+- **Your own material:** which `## ` sections of `data/resume/projects.md` share words
+  with the prompt (headings only), and matching tags in your answer library.
+- **The prompt itself:** the prompt split into the parts it asks for.
+
+Approving your own text is refused if it copies 8+ words in a row from the company's
+latest research points.
+
 ## Data
 
 Everything personal lives in `./data` (git-ignored here; make it its own private repo):
