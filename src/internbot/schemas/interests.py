@@ -63,6 +63,8 @@ class Scoring(Strict):
     concurrency: Annotated[int, Field(ge=1, le=8)] = 3
     model: Annotated[str, Field(pattern=r"^[A-Za-z0-9._\[\]-]+$")] | None = None  # None -> CLI default
     research_depth_default: ResearchDepth = ResearchDepth.light
+    # Company research runs (web search, so they cost more) allowed per rolling 24 hours.
+    research_runs_per_day: Annotated[int, Field(ge=0, le=50)] = 5
 
     @model_validator(mode="after")
     def _ordered(self) -> Scoring:
