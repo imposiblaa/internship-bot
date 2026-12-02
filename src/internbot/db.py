@@ -128,6 +128,93 @@ MIGRATIONS = [
     );
     CREATE INDEX fill_runs_app ON fill_runs (application_id, id);
     """,
+    # 4: Phase 4 (automation). Run history, interests.yaml tuning proposals, email ->
+    # status suggestions, company research (talking points), "nothing fits" helper
+    # questions, reminders already sent, and re-scoring once a description shows up.
+    """
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        fetched TEXT NOT NULL DEFAULT '{}',
+        new INTEGER NOT NULL DEFAULT 0,
+        deactivated INTEGER NOT NULL DEFAULT 0,
+        filtered INTEGER NOT NULL DEFAULT 0,
+        duplicates INTEGER NOT NULL DEFAULT 0,
+        queued INTEGER NOT NULL DEFAULT 0,
+        scored INTEGER NOT NULL DEFAULT 0,
+        score_failures INTEGER NOT NULL DEFAULT 0,
+        rescored INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        backlog INTEGER,
+        error TEXT
+    );
+
+    -- Claude proposes; Colin accepts (the change is written to interests.yaml) or rejects.
+    CREATE TABLE tuning_proposals (
+        id INTEGER PRIMARY KEY,
+        batch TEXT NOT NULL,
+        op TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+        path TEXT NOT NULL,
+        value TEXT NOT NULL,
+        why TEXT NOT NULL,
+        evidence TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'accepted', 'rejected', 'stale')),
+        cost_usd REAL,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+    );
+
+    -- Confirmation / rejection / interview emails, classified in code. Colin applies or
+    -- dismisses each suggested status change. Email text is untrusted.
+    CREATE TABLE email_events (
+        id INTEGER PRIMARY KEY,
+        message_id TEXT UNIQUE,
+        received_at TEXT,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        snippet TEXT,
+        kind TEXT NOT NULL CHECK (kind IN
+            ('confirmation', 'rejection', 'interview', 'assessment', 'offer', 'other')),
+        application_id INTEGER REFERENCES applications (id) ON DELETE SET NULL,
+        suggested_status TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'applied', 'dismissed')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+    );
+    CREATE INDEX email_events_status ON email_events (status, id);
+
+    -- One web research run per company (talking points), reused for 30 days.
+    CREATE TABLE company_research (
+        id INTEGER PRIMARY KEY,
+        company_key TEXT NOT NULL,
+        company TEXT NOT NULL,
+        depth TEXT NOT NULL CHECK (depth IN ('light', 'standard', 'deep')),
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'failed')),
+        points TEXT NOT NULL DEFAULT '[]',
+        error TEXT,
+        cost_usd REAL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX company_research_key ON company_research (company_key, id);
+
+    -- "Nothing fits" helpers: up to 3 short questions to help Colin think, and typo flags.
+    CREATE TABLE question_helpers (
+        question_id INTEGER PRIMARY KEY REFERENCES questions (id) ON DELETE CASCADE,
+        prompts TEXT NOT NULL DEFAULT '[]',
+        cost_usd REAL,
+        created_at TEXT NOT NULL
+    );
+
+    -- Reminders already sent (deadline pushes), so each goes out once.
+    CREATE TABLE reminders_sent (
+        key TEXT PRIMARY KEY,
+        sent_at TEXT NOT NULL
+    );
+
+    ALTER TABLE scores ADD COLUMN with_description INTEGER;
+    """,
 ]
 
 

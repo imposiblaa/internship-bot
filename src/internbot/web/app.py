@@ -497,6 +497,15 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         return render(request, "answer_edit.html", a=a, error=error, saved=error is None,
                       form=form, uses=uses_by_answer(conn).get(answer_id, []))
 
+    # --- Phase 4: company research + talking points (research.py) ---------------
+    # (research routes go here)
+
+    # --- Phase 4: email -> status suggestions (emails.py) -----------------------
+    # (email routes go here)
+
+    # --- Phase 4: run history, deadlines, tuning, question families -------------
+    # (status/tuning/families routes go here)
+
     templates.env.globals["word_count"] = word_count
     return app
 
