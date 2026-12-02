@@ -127,7 +127,7 @@ def build_server(root: Path) -> MCPServer:
                    status: Literal["found", "filling", "waiting", "ready", "submitted",
                                    "interview", "closed"]) -> dict[str, Any]:
         """Set an application's tracker status. 'submitted' only after Colin says he
-        clicked Submit himself (or a confirmation email shows it)."""
+        clicked Submit himself. Emails go through report_email instead; Colin applies those."""
         return call(t.log_status, application_id, status)
 
     @server.tool(annotations=WRITE)
