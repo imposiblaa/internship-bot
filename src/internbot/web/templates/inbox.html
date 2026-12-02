@@ -16,6 +16,7 @@
 </section>
 {% endmacro %}
 
+<div hx-get="/due" hx-trigger="load" hx-swap="outerHTML"></div>
 <div class="lanes">
 {{ lane("Strong", lanes.strong, "strong") }}
 {{ lane("Stretch", lanes.stretch, "stretch") }}

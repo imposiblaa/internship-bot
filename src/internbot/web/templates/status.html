@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% set nav = 'status' %}
+{% block title %}Status · Answer Studio{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Status</h1>
+  <p class="muted">The daily discovery run, its sources, and what's waiting on you. Same as <code>internbot status</code>.</p>
+</div>
+<div class="stats">
+  <div class="stat"><span class="num">{{ s.postings_active }}</span><span class="lbl">active postings</span></div>
+  <div class="stat"><span class="num">{{ s.scored }}</span><span class="lbl">scored</span></div>
+  <div class="stat"><span class="num">{{ s.backlog }}</span><span class="lbl">waiting to be scored</span></div>
+  <div class="stat {% if s.score_failed %}warn{% endif %}"><span class="num">{{ s.score_failed }}</span><span class="lbl">failed scoring</span></div>
+  <div class="stat"><span class="num">${{ '%.2f'|format(s.week_cost_usd) }}</span><span class="lbl">Claude, last 7 days</span></div>
+</div>
+
+{% if s.open_questions or s.open_tuning or s.open_emails %}
+<section class="card">
+  <h2>Waiting on you</h2>
+  <ul class="plain">
+    {% if s.open_questions %}<li><a href="/questions">{{ s.open_questions }} question{{ 's' if s.open_questions != 1 }} to answer</a></li>{% endif %}
+    {% if s.open_tuning %}<li><a href="/tuning">{{ s.open_tuning }} interests.yaml proposal{{ 's' if s.open_tuning != 1 }}</a></li>{% endif %}
+    {% if s.open_emails %}<li><a href="/tracker">{{ s.open_emails }} status suggestion{{ 's' if s.open_emails != 1 }} from email</a></li>{% endif %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Deadlines</h2>
+  {% set due = s.due %}{% include "_due_list.html" %}
+  <p class="meta">{% if ntfy %}Phone reminders are on (3 days, 1 day and the day of).{% else %}Phone reminders are off. Set <code>INTERNBOT_NTFY_URL</code> to an ntfy topic to get pushes 3 days, 1 day and the day of.{% endif %}</p>
+</section>
+
+{% if s.source_errors %}
+<section class="card banner-err">
+  <h2>Sources failing</h2>
+  <ul class="plain">{% for e in s.source_errors %}<li><strong>{{ e.source }}</strong>: {{ e.last_error }} <span class="meta">(last success {{ e.last_success or 'never' }})</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Recent runs</h2>
+  {% if s.runs %}
+  <table class="facts runs">
+    <thead><tr><th>Started (UTC)</th><th>Result</th><th>New</th><th>Queued</th><th>Scored</th><th>Failed</th><th>Cost</th><th>Sources</th></tr></thead>
+    <tbody>
+    {% for r in s.runs %}
+    <tr>
+      <td>{{ r.started_at[:16]|replace('T', ' ') }}</td>
+      <td>{% if r.error %}<span class="pill err">error</span> <span class="meta">{{ r.error }}</span>{% elif not r.finished_at %}<span class="pill">running</span>{% else %}<span class="pill ok">ok</span>{% endif %}</td>
+      <td>{{ r.new }}</td><td>{{ r.queued }}</td><td>{{ r.scored }}{% if r.rescored %} <span class="meta">(+{{ r.rescored }} re)</span>{% endif %}</td>
+      <td>{{ r.score_failures }}</td><td>${{ '%.3f'|format(r.cost_usd) }}</td>
+      <td class="meta">{% for k, v in r.fetched.items() %}<div{% if v.startswith('ERROR') %} class="err"{% endif %}>{{ k }}: {{ v }}</div>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No runs yet. The daily run starts at the time set in <code>INTERNBOT_RUN_AT</code>.</p>{% endif %}
+</section>
+{% endblock %}

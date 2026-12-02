@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% set nav = 'questions' %}
+{% block title %}Questions · Answer Studio{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Questions</h1>
+  <p class="muted">Every open question across your applications, grouped by kind. Answer the one marked
+    <span class="pill accent">answer first</span> (the longest limit): adapting can cut your words but can't add new ones,
+    so the rest of the family can reuse it.</p>
+</div>
+{% for f in families %}
+<section class="family card">
+  <h2>{{ f.label }} <span class="count">{{ f.open|length }} open{% if f.approved %} · {{ f.approved|length }} answered{% endif %}</span></h2>
+  {% if f.approved %}<p class="meta ok">You've answered one of these already ({{ f.approved[0].company }}). It's suggested on the others, ready to adapt.</p>{% endif %}
+  <ul class="qlist">
+    {% for i in f.open %}
+    <li class="{% if i.first %}first{% endif %}">
+      <div class="row">
+        {% if i.first %}<span class="pill accent">answer first</span>{% endif %}
+        <span class="badge">{{ i.status }}</span>
+        <a class="grow prompt-link" href="/applications/{{ i.app_id }}#q-{{ i.qid }}">{{ i.prompt|truncate(220) }}</a>
+      </div>
+      <div class="meta">{{ i.company }} · {{ i.title }} · {% if i.char_limit %}{{ i.char_limit }} characters{% else %}no limit{% endif %}
+        {% if i.company_specific %} · <span class="warn">company-specific: reuse the general part, write the {{ i.company }} part yourself</span>{% endif %}</div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% else %}
+<div class="empty card"><p><strong>No open questions.</strong></p>
+<p class="muted">Autofill pass 1 queues them here, or add one by hand in an application.</p></div>
+{% endfor %}
+{% endblock %}

@@ -37,7 +37,8 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import adapt, adapt_guard, db, workflow
+from .. import adapt, adapt_guard, db, families, helpers, reminders, tuning, workflow
+from .. import status as status_mod
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
 from ..config import ConfigError, load_interests, load_profile
@@ -504,7 +505,75 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     # (email routes go here)
 
     # --- Phase 4: run history, deadlines, tuning, question families -------------
-    # (status/tuning/families routes go here)
+    def model_or_none() -> str | None:
+        interests, _ = interests_or_none()
+        return interests.scoring.model if interests else None
+
+    @app.get("/status")
+    def status_page(request: Request, conn: Conn):
+        return render(request, "status.html", s=status_mod.gather(conn, runs=20),
+                      ntfy=bool(os.environ.get("INTERNBOT_NTFY_URL", "").strip()))
+
+    @app.get("/due")
+    def due_strip(request: Request, conn: Conn):
+        return render(request, "_due.html", due=reminders.due_soon(conn))
+
+    def tuning_ctx(conn: sqlite3.Connection, **kw) -> dict:
+        rows = conn.execute("SELECT * FROM tuning_proposals WHERE path != '' "
+                            "ORDER BY status = 'open' DESC, id DESC LIMIT 60").fetchall()
+        props = []
+        for r in rows:
+            ev = json.loads(r["evidence"] or "[]")
+            postings = conn.execute(
+                f"SELECT id, company, title FROM postings WHERE id IN ({','.join('?' * len(ev))})",
+                ev).fetchall() if ev else []
+            props.append({"r": r, "postings": postings})
+        last = conn.execute("SELECT MAX(batch) FROM tuning_proposals").fetchone()[0]
+        return {"props": props, "reasons": tuning.reason_counts(conn), "last": last,
+                "skips": len(tuning.skipped(conn)), "min_skips": tuning.MIN_SKIPS,
+                "paths": tuning.FIXED_PATHS, **kw}
+
+    @app.get("/tuning")
+    def tuning_page(request: Request, conn: Conn):
+        return render(request, "tuning.html", **tuning_ctx(conn))
+
+    @app.post("/tuning/propose")
+    def tuning_propose(request: Request, conn: Conn):
+        res = tuning.propose(conn, root, runner=app.state.runner)
+        return render(request, "_tuning.html", **tuning_ctx(
+            conn, note=None if res.error else res.summary(), error=res.error))
+
+    @app.post("/tuning/{pid}/{decision}")
+    def tuning_decide(request: Request, conn: Conn, pid: int, decision: str):
+        note = error = None
+        try:
+            if decision == "accept":
+                note = tuning.accept(conn, root, pid)
+            elif decision == "reject":
+                tuning.reject(conn, pid)
+            else:
+                error = "unknown decision"
+        except tuning.TuningError as e:
+            error = str(e)
+        return render(request, "_tuning.html", **tuning_ctx(conn, note=note, error=error))
+
+    @app.get("/questions")
+    def questions_page(request: Request, conn: Conn):
+        return render(request, "questions.html", families=families.group(conn))
+
+    @app.post("/questions/{qid}/helpers")
+    def question_helpers(request: Request, conn: Conn, qid: int,
+                         refresh: Annotated[str, Form()] = ""):
+        q = workflow.get_question(conn, qid)
+        qs, err = helpers.get_or_make(conn, qid, q["prompt"], q["char_limit"],
+                                      helpers.project_names(root), model=model_or_none(),
+                                      runner=app.state.runner, refresh=bool(refresh))
+        return render(request, "_helpers.html", q=q, helper_qs=qs, error=err)
+
+    @app.post("/questions/{qid}/typos")
+    def question_typos(request: Request, conn: Conn, qid: int, text: Annotated[str, Form()] = ""):
+        found, err = helpers.typos(text, model=model_or_none(), runner=app.state.runner)
+        return render(request, "_typos.html", typos=found, error=err, checked=bool(text.strip()))
 
     templates.env.globals["word_count"] = word_count
     return app

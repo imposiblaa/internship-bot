@@ -50,6 +50,12 @@
     {% else %}
     <p class="muted">Nothing in your library fits. Write it below.</p>
     {% endif %}
+    <div class="row think-row">
+      <button type="button" hx-post="/questions/{{ q.id }}/helpers" hx-target="#helpers-{{ q.id }}" hx-swap="outerHTML"
+              hx-indicator="#hind-{{ q.id }}" hx-disabled-elt="this">Help me think</button>
+      <span id="hind-{{ q.id }}" class="htmx-indicator muted">asking for questions…</span>
+    </div>
+    <div id="helpers-{{ q.id }}"></div>
   </section>
 
   {# 2. Latest proposal, as a diff #}
@@ -88,8 +94,12 @@
       <div class="row">
         <span id="cnt-{{ q.id }}" class="counter muted"></span>
         <span class="grow"></span>
+        <button type="button" hx-post="/questions/{{ q.id }}/typos" hx-include="closest form" hx-target="#typos-{{ q.id }}"
+                hx-indicator="#tind-{{ q.id }}" hx-disabled-elt="this">Check typos</button>
         <button class="primary">Approve my text</button>
       </div>
+      <span id="tind-{{ q.id }}" class="htmx-indicator muted">checking…</span>
+      <div id="typos-{{ q.id }}"></div>
     </form>
   </section>
 

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% set nav = 'tuning' %}
+{% block title %}Tuning · Answer Studio{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Tuning</h1>
+  <p class="muted">Once a week Claude reads the postings you skipped and proposes small edits to <code>interests.yaml</code>.
+    Nothing changes until you accept a proposal. Accepted edits keep the file's comments.</p>
+</div>
+{% include "_tuning.html" %}
+{% endblock %}

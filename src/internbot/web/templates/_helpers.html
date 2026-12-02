@@ -1,0 +1,7 @@
+<div class="helpers" id="helpers-{{ q.id }}">
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  {% if helper_qs %}
+  <p class="meta">Questions to help you think. They aren't sentences to use.</p>
+  <ul class="think">{% for h in helper_qs %}<li>{{ h }}</li>{% endfor %}</ul>
+  {% elif not error %}<p class="muted">No helper questions this time.</p>{% endif %}
+</div>

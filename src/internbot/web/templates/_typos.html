@@ -1,0 +1,6 @@
+<div class="typos">
+  {% if error %}<p class="err">{{ error }}</p>
+  {% elif typos %}<p class="meta">Possible typos (fix them yourself):
+    {% for w, fix in typos %}<span class="chip flag"><s>{{ w }}</s> → {{ fix }}</span>{% endfor %}</p>
+  {% elif checked %}<p class="meta ok">No typos found.</p>{% endif %}
+</div>
