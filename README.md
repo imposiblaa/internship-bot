@@ -91,18 +91,42 @@ On the Windows laptop, set `UV_PROJECT_ENVIRONMENT` to a folder outside OneDrive
 
 ## Deploy (Ubuntu + Dockge)
 
+CI publishes the image to `ghcr.io/imposiblaa/internship-bot` on every push to `main`
+(after tests, smoke tests and an image audit pass), tagged `latest` and the full commit
+SHA. The server pulls it; it never builds. The image holds only `pyproject.toml`,
+`uv.lock`, `.python-version` and `src/`: `.dockerignore` is an allow-list and CI fails
+if the image contains `/data` contents, databases, env files, PDFs, keys or stray YAML.
+Your data stays in `./data` on the server, mounted at runtime.
+
+One-time, in GitHub: after the first publish, open the package (your profile >
+Packages > internship-bot > Package settings) and set its visibility to **Public**, so
+the server can pull without credentials. To keep it private instead, create a classic
+personal access token with only `read:packages` and on the server run
+`echo <token> | docker login ghcr.io -u imposiblaa --password-stdin` (Watchtower then
+needs that login too: mount its `~/.docker/config.json`, see below).
+
 One-time, on the server:
 
 ```
 cd /opt/stacks                                   # Dockge's stacks dir
-git clone git@github.com:imposiblaa/internship-bot.git internbot
+git clone https://github.com/imposiblaa/internship-bot.git internbot   # for compose.yaml + .env.example
 cd internbot
-cp .env.example .env                             # fill in CLAUDE_CODE_OAUTH_TOKEN, TS_AUTHKEY, PUID/PGID
-mkdir data
+cp .env.example .env                             # fill in CLAUDE_CODE_OAUTH_TOKEN, TS_AUTHKEY
+mkdir data && sudo chown -R 1000:1000 data       # the image runs as UID/GID 1000
+docker compose pull
 docker compose run --rm app internbot init       # then edit data/*.yaml
 docker compose run --rm app internbot validate
-docker compose up -d --build                     # or press Start in Dockge
+docker compose up -d                             # or press Start in Dockge
 ```
+
+Already running the stack from a local build? Pull the new `compose.yaml` (or paste it
+into the stack in Dockge: the `app` service now has `image:
+ghcr.io/imposiblaa/internship-bot:latest` instead of `build:`), make sure `./data` is
+owned by 1000:1000, then `docker compose pull && docker compose up -d` (Dockge: Update).
+`PUID`/`PGID` in `.env` now only matter for local builds: to run as another user, swap
+the `image:` line for the commented `build:` block in `compose.yaml` and
+`docker compose up -d --build`. (Don't use compose's `user:` to change the UID: the
+app's home directory and the Claude CLI in it belong to UID 1000.)
 
 The token comes from `claude setup-token` on your laptop. Open `http://internships` from
 any device on your tailnet. First results: `docker compose run --rm app internbot run --max 25`.
@@ -114,4 +138,32 @@ non-root app user can bind it). If that sysctl is refused on your host, set
 default to `internships`, `*.ts.net`, `100.*` and localhost; override with
 `INTERNBOT_ALLOWED_HOSTS` (comma-separated globs).
 
-Updating after a push: `git pull && docker compose up -d --build`.
+Updating after a push: `docker compose pull && docker compose up -d` (Dockge: Update),
+or let Watchtower do it. To roll back, pin `image:` to an older commit's SHA tag.
+
+### Automatic updates with Watchtower
+
+The `app` service carries the label `com.centurylinklabs.watchtower.enable=true`; the
+Tailscale sidecar doesn't. Run Watchtower as its own Dockge stack with `--label-enable`
+so it only touches labelled containers. Use the maintained fork `nickfedor/watchtower`:
+the original `containrrr/watchtower` is archived and fails on Docker 29+ ("client version
+1.25 is too old").
+
+```yaml
+# /opt/stacks/watchtower/compose.yaml
+services:
+  watchtower:
+    image: nickfedor/watchtower:latest
+    command: --label-enable --cleanup --interval 900   # check every 15 minutes
+    environment:
+      TZ: America/Los_Angeles
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Only if the package is private: the config.json of the host user who ran
+      # `docker login ghcr.io`, e.g.
+      # - /home/colin/.docker/config.json:/config.json:ro
+    restart: unless-stopped
+```
+
+Watchtower then pulls each new `latest` within the interval and recreates only the app
+container (`./data` and the sidecar are untouched).
