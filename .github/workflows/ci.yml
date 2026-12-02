@@ -1,6 +1,9 @@
 name: ci
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -10,11 +13,25 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -q
 
+  # Every push and PR: build, smoke test and audit the image. Never pushes.
   image:
     runs-on: ubuntu-latest
+    outputs:
+      refresh: ${{ steps.refresh.outputs.date }}
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t internbot:ci .
+      - uses: docker/setup-buildx-action@v4
+      # Changes daily, so apt packages and Claude Code don't freeze in the build cache.
+      - id: refresh
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: internbot:ci
+          build-args: REFRESH=${{ steps.refresh.outputs.date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: smoke
         run: |
           docker run --rm internbot:ci claude --version
@@ -24,10 +41,65 @@ jobs:
       - name: smoke web app
         run: |
           # Plain `docker run` has no sidecar sysctl, so use an unprivileged port here.
+          # --retry-all-errors: before the app listens, Docker's port proxy resets the
+          # connection instead of refusing it, which --retry-connrefused doesn't retry.
           docker run -d --name studio -v "$PWD/ci-data:/data" -e INTERNBOT_PORT=8080 \
             -p 8080:8080 internbot:ci internbot serve --no-scheduler
-          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 \
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 \
             -H "Host: localhost" http://127.0.0.1:8080/healthz
           curl -fsS -H "Host: localhost" http://127.0.0.1:8080/inbox > /dev/null
           docker logs studio
           docker rm -f studio
+      - name: no personal files in image
+        run: .github/scripts/check-image.sh internbot:ci
+
+  # Pushes to main only, after tests and the image checks pass: publish to GHCR.
+  publish:
+    needs: [test, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: publish-ghcr
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=raw,value=${{ github.sha }}
+            type=raw,value=latest
+      # Same Dockerfile, context and REFRESH as the image job, so this is served from
+      # its cache; audit it again before anything leaves the runner.
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: internbot:publish
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: REFRESH=${{ needs.image.outputs.refresh }}
+          cache-from: type=gha
+      - name: smoke and audit
+        run: |
+          docker run --rm internbot:publish claude --version
+          .github/scripts/check-image.sh internbot:publish
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: REFRESH=${{ needs.image.outputs.refresh }}
+          cache-from: type=gha
