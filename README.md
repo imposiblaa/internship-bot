@@ -161,7 +161,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Only if the package is private: the config.json of the host user who ran
       # `docker login ghcr.io`, e.g.
-      # - /home/colin/.docker/config.json:/config.json:ro
+      # - /home/<you>/.docker/config.json:/config.json:ro
     restart: unless-stopped
 ```
 
