@@ -6,11 +6,9 @@ import argparse
 import os
 import json
 import logging
-import shutil
 import sys
 import time
-from datetime import datetime, timedelta
-from importlib import resources
+from datetime import datetime
 from pathlib import Path
 
 from . import db, pipeline
@@ -23,19 +21,12 @@ log = logging.getLogger("internbot")
 
 def cmd_init(root: Path) -> int:
     """Create the data dir skeleton. Never overwrites existing files."""
-    root.mkdir(parents=True, exist_ok=True)
-    for sub in ("answers", "resume"):
-        (root / sub).mkdir(exist_ok=True)
-    examples = resources.files("internbot").joinpath("examples")
-    for name in ("profile", "interests"):
-        dest = root / f"{name}.yaml"
-        if dest.exists():
-            print(f"exists, left alone: {dest}")
-        else:
-            with resources.as_file(examples.joinpath(f"{name}.example.yaml")) as src:
-                shutil.copyfile(src, dest)
-            print(f"created: {dest}")
-    print("Next: edit profile.yaml and interests.yaml, then `internbot validate`.")
+    from .settings import init_data
+
+    for name, created in init_data(root):
+        print(f"created: {root / name}" if created else f"exists, left alone: {root / name}")
+    print("Next: edit profile.yaml and interests.yaml (or use Settings in the app), "
+          "then `internbot validate`.")
     return 0
 
 
@@ -74,12 +65,19 @@ def cmd_run(root: Path, *, fetch: bool, score: bool, limit: int | None, refilter
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 1
-    conn = db.connect(root / "tracker.db")
+    from .jobs import RunBusy, run_lock
+
     try:
-        report = pipeline.run(conn, interests, profile, fetch=fetch, score=score,
-                              limit=limit, refilter=refilter)
-    finally:
-        conn.close()
+        with run_lock(root):
+            conn = db.connect(root / "tracker.db")
+            try:
+                report = pipeline.run(conn, interests, profile, fetch=fetch, score=score,
+                                      limit=limit, refilter=refilter)
+            finally:
+                conn.close()
+    except RunBusy as e:
+        print(f"{e} (Run now in the app, or the schedule); try again later", file=sys.stderr)
+        return 1
     for line in report.lines():
         print(line)
     return 0
@@ -123,32 +121,27 @@ def cmd_status(root: Path, runs: int) -> int:
     return 0
 
 
-def next_run(now: datetime, hh: int, mm: int) -> datetime:
-    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    return target if target > now else target + timedelta(days=1)
-
-
 def cmd_daemon(root: Path, at: str, run_now: bool) -> int:
-    hh, mm = (int(x) for x in at.split(":"))
+    """Headless: discovery runs on data/schedule.json (set in the app) or --at."""
+    from .jobs import RunManager, load_schedule
+
+    manager = RunManager(root, extras=daily_extras)
     if run_now:
-        _safe_run(root)
+        manager.run_blocking()
+    sched = target = None
     while True:
-        target = next_run(datetime.now().astimezone(), hh, mm)
-        log.info("next run at %s", target.isoformat(timespec="minutes"))
-        while (remaining := (target - datetime.now().astimezone()).total_seconds()) > 0:
-            time.sleep(min(remaining, 300))
-        _safe_run(root)
-
-
-def _safe_run(root: Path) -> None:
-    try:
-        cmd_run(root, fetch=True, score=True, limit=None, refilter=False)
-    except Exception:  # noqa: BLE001 - the daemon must survive a bad day
-        log.exception("run failed")
-    try:
-        daily_extras(root)
-    except Exception:  # noqa: BLE001
-        log.exception("daily extras failed")
+        now = datetime.now().astimezone()
+        current = load_schedule(root, at)
+        if current != sched:
+            sched, target = current, current.next_after(now)
+            log.info("next run: %s", target.isoformat(timespec="minutes") if target else "off")
+        if target is not None and now >= target:
+            state = manager.run_blocking()
+            if state and state.error:
+                log.error("run failed: %s", state.error)
+            target = sched.next_after(datetime.now().astimezone())
+            continue
+        time.sleep(max(0.5, min((target - now).total_seconds() if target else 30, 30)))
 
 
 def daily_extras(root: Path) -> None:

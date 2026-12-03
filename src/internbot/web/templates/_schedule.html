@@ -1,0 +1,19 @@
+<section class="card" id="schedule">
+  <h2>Schedule</h2>
+  {% if note %}<p class="ok" role="status">{{ note }}</p>{% endif %}
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  <form hx-post="/schedule" hx-target="#schedule" hx-swap="outerHTML" hx-disabled-elt="find button">
+    <label class="check"><input type="checkbox" name="enabled" value="1" {% if sched.enabled %}checked{% endif %}> Run automatically</label>
+    <div class="row">
+      <label>First run <input type="time" name="first" value="{{ sched.first }}" required></label>
+      <label>Times a day <select name="per_day">{% for n in range(1, per_day_max + 1) %}<option {% if n == sched.per_day %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+      <button class="primary">Save schedule</button>
+    </div>
+  </form>
+  <p class="meta">
+    {% if sched.enabled %}Runs at {{ sched.times()|join(', ') }} ({{ tz }}).{% if sched_next %} Next: {{ sched_next.strftime('%a %H:%M') }}.{% endif %}{% else %}Automatic runs are off; use Run now.{% endif %}
+    {% if not sched.from_file %}Default from <code>INTERNBOT_RUN_AT</code> ({{ env_at }}) until you save.{% endif %}
+    Saved in the data folder, so it survives updates; changes apply within a minute, no restart.
+    {% if not scheduler_on %}<br><span class="warn">This server was started with <code>--no-scheduler</code>, so the schedule isn't running here.</span>{% endif %}
+  </p>
+</section>

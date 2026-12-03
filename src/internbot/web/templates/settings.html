@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% set nav = 'settings' %}
+{% block title %}Settings · Answer Studio{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Settings</h1>
+  <p class="muted">Your preferences (<code>interests.yaml</code>) and profile (<code>profile.yaml</code>).
+    Every save is checked like <code>internbot validate</code>; a file with errors is never saved.
+    Comments in the files are kept, and the previous version is kept as <code>.yaml.bak</code>.</p>
+</div>
+{% include "_settings.html" %}
+{% endblock %}

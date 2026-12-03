@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% block main %}
+{% if setup %}
+<h1>Welcome</h1>
+<p>Nothing is set up yet. Create your starter preferences and profile in <a href="/settings">Settings</a>, then press Run now on <a href="/status">Status</a>.</p>
+{% else %}
 <h1>Something needs fixing</h1>
 <pre class="err">{{ message }}</pre>
+{% if 'interests.yaml' in message or 'profile.yaml' in message %}<p>Fix it in <a href="/settings">Settings</a>.</p>{% endif %}
+{% endif %}
 {% endblock %}

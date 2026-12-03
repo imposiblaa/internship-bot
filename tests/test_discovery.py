@@ -7,7 +7,8 @@ import pytest
 import respx
 
 from internbot import db, pipeline
-from internbot.cli import main, next_run
+from internbot.cli import main
+from internbot.jobs import Schedule
 from internbot.fetchers import ats, simplify
 from internbot.fetchers._util import make_client
 from internbot.fetchers.enrich import Enricher
@@ -424,5 +425,5 @@ def test_cli_inbox_lanes_follow_current_thresholds(tmp_path, capsys, interests, 
 
 def test_next_run():
     now = datetime(2026, 11, 30, 8, 0).astimezone()
-    assert next_run(now, 7, 0).day == 1
-    assert next_run(now, 9, 30).hour == 9
+    assert Schedule(first="07:00").next_after(now).day == 1
+    assert Schedule(first="09:30").next_after(now).hour == 9

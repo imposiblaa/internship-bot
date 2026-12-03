@@ -223,3 +223,23 @@ table.facts code { font-size: .85rem; color: var(--muted); }
 }
 .controls label { display: flex; gap: .45rem; align-items: center; margin: 0; } .controls label > input { width: auto; margin: 0; }
 .card > h2:first-child, .card > section > h2:first-child { margin-top: .1rem; }
+
+/* --- settings, run now, schedule ------------------------------------------------- */
+.settings-form fieldset { border: 1px solid var(--line); border-radius: 10px; padding: .4rem .9rem .8rem; margin: .8rem 0; }
+.settings-form legend { font-weight: 600; font-size: .9rem; padding: 0 .35rem; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .3rem 1rem; }
+.field { display: flex; flex-direction: column; gap: .15rem; margin: .3rem 0; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field .lbl { font-size: .85rem; font-weight: 500; margin: 0; }
+.field input:not([type=checkbox]), .field select, .field textarea { width: 100%; }
+.field.has-err input, .field.has-err textarea, .field.has-err select { border-color: var(--err); }
+.field-err { font-size: .85rem; }
+label.check { display: inline-flex; gap: .4rem; align-items: center; margin: .3rem .8rem .3rem 0; }
+textarea.yaml, .field textarea { font: .85rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+details.raw { margin-top: .8rem; } details.raw summary { font-weight: 500; }
+details.raw form { margin-top: .5rem; }
+.setup { border-left: 4px solid var(--accent); }
+.num-in { width: 6.5rem; }
+.running { display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
+pre.run-lines { font: .8rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--soft);
+  padding: .5rem .7rem; border-radius: 8px; margin: .3rem 0; max-height: 14rem; overflow: auto; }

@@ -1,0 +1,82 @@
+<div id="settings">
+{% if init_note %}<p class="ok" role="status">{{ init_note }}</p>{% endif %}
+{% if init_error %}<p class="err" role="alert">{{ init_error }}</p>{% endif %}
+{% if missing %}
+<section class="card setup">
+  <h2>Set up your data folder</h2>
+  <p>{% if missing|length == 2 %}There's no profile or preferences yet.{% else %}<code>{{ missing[0] }}.yaml</code> is missing.{% endif %}
+    This creates the starter files (same as <code>internbot init</code>); files that already exist are left alone.</p>
+  <button class="primary" hx-post="/settings/init" hx-target="#settings" hx-swap="outerHTML" hx-disabled-elt="this">Create starter files</button>
+</section>
+{% endif %}
+
+{% set titles = {'interests': 'Preferences', 'profile': 'Profile'} %}
+{% for name, f in files.items() %}
+<section class="card settings-file" id="{{ name }}">
+  <h2>{{ titles[name] }} <span class="count">{{ name }}.yaml</span></h2>
+  {% if f.note %}<p class="ok" role="status">{{ f.note }}</p>{% endif %}
+  {% if f.file_errors %}
+  <div class="banner-err card" role="alert"><strong>This file has errors</strong>, so the app can't use it yet. Fix them in the YAML below.
+    <ul>{% for e in f.file_errors %}<li class="pre">{{ e }}</li>{% endfor %}</ul></div>
+  {% endif %}
+  {% if name == 'profile' and f.missing_fields and not f.file_errors %}
+  <p class="meta">{{ f.missing_fields|length }} field{{ 's' if f.missing_fields|length != 1 }} not set; they're left blank on forms and flagged, never guessed.</p>
+  {% endif %}
+
+  {% if f.vals is not none and not f.file_errors %}
+  <form hx-post="/settings/{{ name }}/form" hx-target="#settings" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="settings-form">
+    {% if f.form_general %}<div class="err" role="alert"><strong>Not saved:</strong><ul>{% for e in f.form_general %}<li class="pre">{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if f.field_errors %}<p class="err" role="alert"><strong>Not saved.</strong> Fix the fields marked below.</p>{% endif %}
+    {% for section, group in sections[name] %}
+    <fieldset>
+      <legend>{{ section }}</legend>
+      <div class="fields">
+      {% for fd in group %}{% set v = f.vals.get(fd.path) %}{% set err = f.field_errors.get(fd.path) %}
+      {% set fid = name ~ '-' ~ fd.path|replace('.', '-') %}
+      <div class="field{% if fd.kind in ('groups', 'watchlist', 'list') %} wide{% endif %}{% if err %} has-err{% endif %}">
+        {% if fd.kind == 'bool' %}
+        <label class="check"><input type="checkbox" name="{{ fd.path }}" value="1" {% if v %}checked{% endif %}> {{ fd.label }}</label>
+        {% elif fd.kind == 'multi' %}
+        <span class="lbl">{{ fd.label }}</span>
+        <div class="row">{% for c in fd.choices %}<label class="check"><input type="checkbox" name="{{ fd.path }}" value="{{ c }}" {% if c in v %}checked{% endif %}> {{ c }}</label>{% endfor %}</div>
+        {% else %}
+        <label for="{{ fid }}" class="lbl">{{ fd.label }}</label>
+        {% if fd.kind in ('groups', 'watchlist') %}
+        <textarea id="{{ fid }}" name="{{ fd.path }}" rows="{{ [ (v or '').count('\n') + 2, 3 ]|max }}" spellcheck="false">{{ v }}</textarea>
+        {% elif fd.kind == 'choice' %}
+        <select id="{{ fid }}" name="{{ fd.path }}"><option value="">not set</option>{% for c in fd.choices %}<option {% if v == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+        {% elif fd.kind == 'tri' %}
+        <select id="{{ fid }}" name="{{ fd.path }}"><option value="">not set</option><option value="yes" {% if v == 'yes' %}selected{% endif %}>yes</option><option value="no" {% if v == 'no' %}selected{% endif %}>no</option></select>
+        {% elif fd.kind == 'int' or fd.kind == 'float' %}
+        <input id="{{ fid }}" name="{{ fd.path }}" value="{{ v }}" inputmode="decimal">
+        {% elif fd.kind == 'date' %}
+        <input id="{{ fid }}" type="date" name="{{ fd.path }}" value="{{ v }}">
+        {% else %}
+        <input id="{{ fid }}" name="{{ fd.path }}" value="{{ v }}">
+        {% endif %}
+        {% endif %}
+        {% if err %}<span class="err field-err">{{ err }}</span>{% elif fd.help %}<span class="meta">{{ fd.help }}</span>{% endif %}
+      </div>
+      {% endfor %}
+      </div>
+    </fieldset>
+    {% endfor %}
+    <div class="actions"><button type="submit" class="primary">Save {{ titles[name]|lower }}</button>
+      {% if f.note %}<span class="ok" role="status">{{ f.note }}</span>
+      {% elif f.field_errors or f.form_general %}<span class="err">Not saved; see the errors above.</span>
+      {% elif name == 'interests' %}<span class="meta">Saving re-applies the prefilter to postings that haven't been scored yet.</span>{% endif %}</div>
+  </form>
+  {% endif %}
+
+  <details class="raw" {% if f.raw_open or f.raw_errors or f.file_errors %}open{% endif %}>
+    <summary>Edit the YAML directly{% if name == 'profile' %} (EEO answers, short answers and everything else){% endif %}</summary>
+    <form hx-post="/settings/{{ name }}/raw" hx-target="#settings" hx-swap="outerHTML" hx-disabled-elt="find button">
+      {% if f.raw_note %}<p class="ok" role="status">{{ f.raw_note }}</p>{% endif %}
+      {% if f.raw_errors %}<div class="err" role="alert"><strong>Not saved:</strong><ul>{% for e in f.raw_errors %}<li class="pre">{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+      <textarea name="text" class="yaml" rows="24" spellcheck="false">{{ f.text }}</textarea>
+      <div class="actions"><button class="primary">Check and save {{ name }}.yaml</button></div>
+    </form>
+  </details>
+</section>
+{% endfor %}
+</div>

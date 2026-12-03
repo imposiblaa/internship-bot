@@ -4,7 +4,8 @@ Because there is no login, two request guards stand in for one:
 - Host allow-list (INTERNBOT_ALLOWED_HOSTS): blocks DNS-rebinding pages.
 - Every state-changing request must carry the `HX-Request` header that htmx
   sends. A cross-site <form> can't set custom headers, so a job posting page
-  open in another tab can't POST here (e.g. to approve text).
+  open in another tab can't POST here (e.g. to approve text). A foreign Origin
+  header on a state change is refused as well.
   The one exception is /mcp (Claude Code's tools), which instead requires a JSON
   body (a cross-site page can't send one without a CORS preflight) and rejects
   any foreign Origin.
@@ -38,8 +39,8 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import (adapt, adapt_guard, db, families, helpers, reminders, research, talking_points,
-               tuning, workflow)
+from .. import (adapt, adapt_guard, db, families, helpers, jobs, reminders, research, settings,
+               talking_points, tuning, workflow)
 from .. import status as status_mod
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
@@ -84,6 +85,9 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                os.environ.get("INTERNBOT_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS).split(",")
                if p.strip()]
 
+    from ..cli import daily_extras
+    app_jobs = jobs.RunManager(root, runner=runner, extras=daily_extras)
+
     mcp = build_server(root)
     mcp_routes = mcp.streamable_http_app(
         streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
@@ -93,7 +97,7 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        task = asyncio.create_task(_scheduler(root, run_at)) if scheduler else None
+        task = asyncio.create_task(_scheduler(root, run_at, app_jobs)) if scheduler else None
         async with mcp.session_manager.run():
             yield
         if task:
@@ -103,6 +107,7 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                   openapi_url=None)
     app.state.root = root
     app.state.runner = runner
+    app.state.jobs = app_jobs
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["fromjson"] = json.loads
@@ -126,10 +131,13 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             if request.method == "POST" and ctype != "application/json":
                 return PlainTextResponse("MCP requests must be application/json", status_code=415)
             return await call_next(request)
-        if request.method not in ("GET", "HEAD", "OPTIONS") \
-                and request.headers.get("hx-request") != "true":
-            return PlainTextResponse("state changes must come from the app (HX-Request)",
-                                     status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if request.headers.get("hx-request") != "true":
+                return PlainTextResponse("state changes must come from the app (HX-Request)",
+                                         status_code=403)
+            origin = request.headers.get("origin")
+            if origin and not _host_allowed(urlsplit(origin).netloc, allowed):
+                return PlainTextResponse("origin not allowed", status_code=403)
         return await call_next(request)
 
     lib = Library(root / "answers")
@@ -221,7 +229,8 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT):
         interests, err = interests_or_none()
         if interests is None:
-            return render(request, "error.html", message=err)
+            return render(request, "error.html", message=err,
+                          setup=bool(settings.missing(root)))
         sc = interests.scoring
         rows = conn.execute(
             """SELECT p.*, s.score, s.matched_interests, s.eligibility_flags, s.reason,
@@ -672,7 +681,157 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     @app.get("/status")
     def status_page(request: Request, conn: Conn):
         return render(request, "status.html", s=status_mod.gather(conn, runs=20),
-                      ntfy=bool(os.environ.get("INTERNBOT_NTFY_URL", "").strip()))
+                      ntfy=bool(os.environ.get("INTERNBOT_NTFY_URL", "").strip()),
+                      **run_ctx(conn), **schedule_ctx())
+
+    # --- Run now + schedule ------------------------------------------------------------
+    def run_ctx(conn: sqlite3.Connection, **kw) -> dict:
+        interests, _ = interests_or_none()
+        last_row = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        return {"job": app_jobs.current, "last": app_jobs.last, "last_row": last_row,
+                "cap": interests.scoring.max_postings_per_run if interests else None,
+                "needs_setup": bool(settings.missing(root)), "now": datetime.now().astimezone(),
+                **kw}
+
+    def schedule_ctx(**kw) -> dict:
+        sched = jobs.load_schedule(root, run_at)
+        return {"sched": sched, "sched_next": sched.next_after(datetime.now().astimezone()),
+                "scheduler_on": scheduler, "env_at": run_at,
+                "tz": datetime.now().astimezone().tzname(), "per_day_max": jobs.MAX_PER_DAY, **kw}
+
+    @app.get("/runs/panel")
+    def run_panel(request: Request, conn: Conn, was_running: int = 0):
+        resp = render(request, "_run_panel.html", **run_ctx(conn))
+        if was_running and app_jobs.current is None:
+            resp.headers["HX-Refresh"] = "true"   # the run finished: reload the run table
+        return resp
+
+    @app.post("/runs")
+    def run_now(request: Request, conn: Conn, max_: Annotated[str, Form(alias="max")] = "",
+                no_score: Annotated[str, Form()] = ""):
+        error = None
+        try:
+            limit = int(max_) if max_.strip() else None
+            if limit is not None and not 1 <= limit <= 1000:
+                raise ValueError
+        except ValueError:
+            return render(request, "_run_panel.html",
+                          **run_ctx(conn, error="Max postings must be a number from 1 to 1000."))
+        try:
+            app_jobs.start(max_score=limit, score=not no_score, trigger="manual")
+        except jobs.RunBusy as e:
+            error = f"{e}; wait for it to finish."
+        return render(request, "_run_panel.html", **run_ctx(conn, error=error))
+
+    @app.post("/schedule")
+    def schedule_save(request: Request, enabled: Annotated[str, Form()] = "",
+                      first: Annotated[str, Form()] = "", per_day: Annotated[str, Form()] = "1"):
+        try:
+            sched = jobs.make_schedule(bool(enabled), first, int(per_day or 1))
+            jobs.save_schedule(root, sched)
+        except ValueError as e:
+            return render(request, "_schedule.html", **schedule_ctx(error=str(e)))
+        except OSError as e:
+            return render(request, "_schedule.html", **schedule_ctx(
+                error=f"couldn't save to the data folder ({e.strerror})"))
+        return render(request, "_schedule.html", **schedule_ctx(note="Saved."))
+
+    # --- Settings: interests.yaml and profile.yaml ---------------------------------------
+    def settings_ctx(**override) -> dict:
+        ctx: dict = {"missing": settings.missing(root), "sections": settings.SECTIONS, "files": {},
+                     "note": None, "init_note": None, "init_error": None}
+        for name in settings.MODELS:
+            if name in ctx["missing"]:
+                continue
+            text = settings.read_text(root, name)
+            errors = settings.validate_text(name, text)
+            ctx["files"][name] = {
+                "text": text, "vals": settings.form_values(name, text),
+                "file_errors": [f"{p}: {m}" if p else m for p, m in errors],
+                "field_errors": {}, "form_general": [], "raw_errors": [], "note": None,
+                "missing_fields": settings.missing_profile_fields(text)
+                if name == "profile" else [],
+            }
+        for name, o in override.pop("files", {}).items():
+            ctx["files"].setdefault(name, {}).update(o)
+        ctx.update(override)
+        return ctx
+
+    def after_save(name: str) -> str:
+        msg = f"Saved {name}.yaml."
+        if settings.missing(root):
+            return msg
+        try:
+            return f"{msg} {app_jobs.request_refilter()}"
+        except ConfigError as e:
+            return f"{msg} Re-filter skipped until the other file is fixed: {e}"
+
+    @app.get("/settings")
+    def settings_page(request: Request):
+        return render(request, "settings.html", **settings_ctx())
+
+    @app.post("/settings/init")
+    def settings_init(request: Request):
+        try:
+            made = settings.init_data(root)
+        except OSError as e:
+            return render(request, "_settings.html", **settings_ctx(
+                init_error=f"Couldn't write to the data folder ({e.strerror}). It must be "
+                           "owned by UID/GID 1000 on the server."))
+        created = [n for n, c in made if c]
+        note = (f"Created {' and '.join(created)} from the examples. Fill them in below."
+                if created else "Both files already exist; nothing was changed.")
+        return render(request, "_settings.html", **settings_ctx(init_note=note))
+
+    @app.post("/settings/{name}/form")
+    async def settings_form(request: Request, name: str):
+        if name not in settings.MODELS or name in settings.missing(root):
+            return PlainTextResponse("unknown settings file", status_code=404)
+        form = await request.form()
+        posted = settings.posted_values(name, form)
+        text = settings.read_text(root, name)
+        try:
+            new_text = settings.apply_form(name, text, form)
+        except settings.FormError as e:
+            general = [v for k, v in e.errors.items() if not k]
+            fe = {k: v for k, v in e.errors.items() if k}
+            return render(request, "_settings.html", **settings_ctx(files={name: {
+                "vals": posted, "field_errors": fe, "form_general": general,
+                "form_open": True}}))
+        try:
+            errors = settings.save_text(root, name, new_text) if new_text != text else []
+        except OSError as e:
+            errors = [("", f"couldn't write the file ({e.strerror}); the data folder must be "
+                           "owned by UID/GID 1000 on the server")]
+        if errors:
+            fe, general = settings.field_errors(name, errors)
+            return render(request, "_settings.html", **settings_ctx(files={name: {
+                "vals": posted, "field_errors": fe, "form_general": general,
+                "form_open": True}}))
+        note = after_save(name) if new_text != text else "No changes."
+        return render(request, "_settings.html",
+                      **settings_ctx(files={name: {"note": note, "form_open": True}}))
+
+    @app.post("/settings/{name}/raw")
+    def settings_raw(request: Request, name: str, text: Annotated[str, Form()] = ""):
+        if name not in settings.MODELS:
+            return PlainTextResponse("unknown settings file", status_code=404)
+        text = text.replace("\r\n", "\n")
+        old = None if name in settings.missing(root) else settings.read_text(root, name)
+        if text == old:
+            return render(request, "_settings.html", **settings_ctx(files={name: {
+                "raw_note": "No changes.", "raw_open": True}}))
+        try:
+            errors = settings.save_text(root, name, text)
+        except OSError as e:
+            errors = [("", f"couldn't write the file ({e.strerror}); the data folder must be "
+                           "owned by UID/GID 1000 on the server")]
+        if errors:
+            return render(request, "_settings.html", **settings_ctx(files={name: {
+                "text": text, "raw_errors": [f"{p}: {m}" if p else m for p, m in errors],
+                "raw_open": True}}))
+        return render(request, "_settings.html", **settings_ctx(files={name: {
+            "raw_note": after_save(name), "raw_open": True}}))
 
     @app.get("/due")
     def due_strip(request: Request, conn: Conn):
@@ -765,13 +924,26 @@ def _esc(s: str) -> str:
     return html.escape(s)
 
 
-async def _scheduler(root: Path, at: str) -> None:
-    """The daily discovery run, inside the web process (replaces `internbot daemon`)."""
-    from ..cli import _safe_run, next_run
-    hh, mm = (int(x) for x in at.split(":"))
+SCHEDULER_TICK = 30  # seconds: how soon a schedule edit in data/schedule.json is noticed
+
+
+async def _scheduler(root: Path, default_at: str, manager: jobs.RunManager) -> None:
+    """Discovery runs on data/schedule.json (or INTERNBOT_RUN_AT), inside the web process.
+    The schedule is re-read every tick, so edits from the app apply without a restart."""
+    sched: jobs.Schedule | None = None
+    target: datetime | None = None
     while True:
-        target = next_run(datetime.now().astimezone(), hh, mm)
-        log.info("next discovery run at %s", target.isoformat(timespec="minutes"))
-        while (remaining := (target - datetime.now().astimezone()).total_seconds()) > 0:
-            await asyncio.sleep(min(remaining, 300))
-        await asyncio.to_thread(_safe_run, root)
+        now = datetime.now().astimezone()
+        current = jobs.load_schedule(root, default_at)
+        if current != sched:
+            sched, target = current, current.next_after(now)
+            log.info("next discovery run: %s",
+                     target.isoformat(timespec="minutes") if target else "schedule off")
+        if target is not None and now >= target:
+            await asyncio.to_thread(manager.run_blocking, trigger="scheduled")
+            target = sched.next_after(datetime.now().astimezone())
+            log.info("next discovery run: %s",
+                     target.isoformat(timespec="minutes") if target else "schedule off")
+            continue
+        wait = (target - now).total_seconds() if target else SCHEDULER_TICK
+        await asyncio.sleep(max(min(0.5, SCHEDULER_TICK), min(wait, SCHEDULER_TICK)))
