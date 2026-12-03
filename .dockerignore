@@ -1,8 +1,21 @@
-.git
-.github
-.venv
-data
-ts-state
-tests
-.env
+# Allow-list: the image gets only what it needs to install and run the package.
+# Everything else (data/, .env*, *.db, resumes, keys, ts-state/, .claude/, .mcp.json,
+# tests/, docs) never reaches the build context. Add a path here only on purpose.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+
+# Belt and braces inside src/: none of these belong in the package.
 **/__pycache__
+**/*.pyc
+src/**/.env*
+src/**/*.db
+src/**/*.db-*
+src/**/*.sqlite*
+src/**/*.pdf
+src/**/*.docx
+src/**/*.pem
+src/**/*.key
+src/**/id_*

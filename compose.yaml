@@ -21,12 +21,20 @@ services:
     restart: unless-stopped
 
   app:
-    build:
-      context: .
-      args:
-        UID: ${PUID:-1000}
-        GID: ${PGID:-1000}
-    image: internbot:local
+    # Prebuilt by CI on every push to main. Runs as UID/GID 1000: ./data must be owned
+    # by 1000:1000 (`sudo chown -R 1000:1000 data`).
+    image: ghcr.io/imposiblaa/internship-bot:latest
+    # To build locally instead (e.g. to run as another PUID/PGID), comment out the
+    # image line above and uncomment these, then `docker compose up -d --build`:
+    # image: internbot:local
+    # build:
+    #   context: .
+    #   args:
+    #     UID: ${PUID:-1000}
+    #     GID: ${PGID:-1000}
+    labels:
+      # Only this service: a Watchtower run with --label-enable updates it, not `ts`.
+      com.centurylinklabs.watchtower.enable: "true"
     network_mode: service:ts               # shares the sidecar's tailnet identity
     depends_on:
       - ts
@@ -35,6 +43,8 @@ services:
       INTERNBOT_RUN_AT: ${INTERNBOT_RUN_AT:-07:00}
       # No login: only reachable on your tailnet. Never route this through a public proxy.
       INTERNBOT_PORT: ${INTERNBOT_PORT:-80}
+      # Optional deadline pushes (ntfy topic URL); empty = off.
+      INTERNBOT_NTFY_URL: ${INTERNBOT_NTFY_URL:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:?run `claude setup-token` and put it in .env}
     volumes:
       - ./data:/data
