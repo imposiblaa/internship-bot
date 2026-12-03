@@ -4,7 +4,11 @@
 {% block main %}
 <div class="page-head">
   <h1>Status</h1>
-  <p class="muted">The daily discovery run, its sources, and what's waiting on you. Same as <code>internbot status</code>.</p>
+  <p class="muted">The discovery run, its schedule, its sources, and what's waiting on you. Same as <code>internbot status</code>.</p>
+</div>
+<div class="grid-2">
+{% include "_run_panel.html" %}
+{% include "_schedule.html" %}
 </div>
 <div class="stats">
   <div class="stat"><span class="num">{{ s.postings_active }}</span><span class="lbl">active postings</span></div>
@@ -55,6 +59,6 @@
     {% endfor %}
     </tbody>
   </table>
-  {% else %}<p class="muted">No runs yet. The daily run starts at the time set in <code>INTERNBOT_RUN_AT</code>.</p>{% endif %}
+  {% else %}<p class="muted">No runs yet. Use Run now above, or wait for the schedule.</p>{% endif %}
 </section>
 {% endblock %}

@@ -19,6 +19,7 @@
     <a class="tab" href="/answers" {% if nav == 'answers' %}aria-current="page"{% endif %}>Answers</a>
     <a class="tab" href="/tuning" {% if nav == 'tuning' %}aria-current="page"{% endif %}>Tuning{% if nc.tuning %} <span class="dot">{{ nc.tuning }}</span>{% endif %}</a>
     <a class="tab" href="/status" {% if nav == 'status' %}aria-current="page"{% endif %}>Status{% if nc.errors %} <span class="dot warn">!</span>{% endif %}</a>
+    <a class="tab" href="/settings" {% if nav == 'settings' %}aria-current="page"{% endif %}>Settings</a>
   </nav>
 </header>
 <main>

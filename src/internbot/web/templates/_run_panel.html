@@ -1,0 +1,28 @@
+<section class="card" id="run-panel"{% if job %} hx-get="/runs/panel?was_running=1" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <h2>Run now</h2>
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  {% if job %}
+  <p class="running"><span class="htmx-indicator htmx-request"></span><strong>Running</strong>
+    ({{ job.trigger }}, started {{ job.started_at.strftime('%H:%M') }}){% if job.phase %}: {{ job.phase }}{% endif %}</p>
+  <p class="meta">Fetch, prefilter{% if job.options.score %}, then score up to {{ job.options.max or cap or 'the cap of' }} postings{% else %}; no scoring{% endif %}. You can leave this page; it keeps going.</p>
+  {% elif needs_setup %}
+  <p class="muted">Set up your preferences first in <a href="/settings">Settings</a>.</p>
+  {% else %}
+  <form hx-post="/runs" hx-target="#run-panel" hx-swap="outerHTML" hx-disabled-elt="find button" class="row">
+    <label>Max postings to score <input name="max" type="number" min="1" max="1000" placeholder="{{ cap or '' }}" class="num-in"></label>
+    <label class="check"><input type="checkbox" name="no_score" value="1"> Don't score (no Claude calls)</label>
+    <button class="primary">Run now</button>
+  </form>
+  <p class="meta">Fetches every source, applies the prefilter, then scores the queue with Claude{% if cap %} (default cap {{ cap }}){% endif %}. Only one run at a time.</p>
+  {% endif %}
+
+  {% if last %}
+  <h3>Last run from the app <span class="count">{{ last.trigger }}, {{ last.started_at.strftime('%b %-d %H:%M') }}–{{ last.finished_at.strftime('%H:%M') }}</span></h3>
+  {% if last.error %}<p class="err pre" role="alert">{{ last.error }}</p>
+  {% else %}<pre class="pre run-lines">{{ last.lines|join('\n') }}</pre>{% endif %}
+  {% if last.refiltered %}<p class="meta">{{ last.refiltered }}</p>{% endif %}
+  {% elif last_row and not job %}
+  <h3>Last run <span class="count">{{ last_row.started_at[:16]|replace('T', ' ') }} UTC</span></h3>
+  <p>{% if last_row.error %}<span class="pill err">error</span> {{ last_row.error }}{% elif not last_row.finished_at %}<span class="pill">didn't finish</span>{% else %}<span class="pill ok">ok</span> new {{ last_row.new }}, queued {{ last_row.queued }}, scored {{ last_row.scored }} (failed {{ last_row.score_failures }}), ${{ '%.3f'|format(last_row.cost_usd) }}{% if last_row.backlog %}; {{ last_row.backlog }} still waiting{% endif %}{% endif %}</p>
+  {% endif %}
+</section>

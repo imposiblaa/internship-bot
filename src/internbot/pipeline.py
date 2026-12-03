@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
@@ -20,6 +21,13 @@ from .schemas.profile import Profile
 from .scoring import Runner, ScoreOutcome, _run, score_posting
 
 log = logging.getLogger(__name__)
+
+# Called with a short human-readable phase ("fetching simplify", "scoring 3/40").
+Progress = Callable[[str], None]
+
+
+def _quiet(_: str) -> None:
+    pass
 
 
 @dataclass
@@ -48,8 +56,9 @@ class RunReport:
 
 
 def fetch_all(conn: sqlite3.Connection, client: httpx.Client, interests: Interests,
-              report: RunReport) -> None:
+              report: RunReport, progress: Progress = _quiet) -> None:
     if interests.sources.simplify.enabled:
+        progress(f"fetching {simplify.SOURCE}")
         try:
             res = simplify.fetch(client, interests.sources.simplify, db.get_etag(conn, simplify.SOURCE))
             if res.postings is None:
@@ -67,6 +76,7 @@ def fetch_all(conn: sqlite3.Connection, client: httpx.Client, interests: Interes
 
     for entry in interests.watchlist:
         src = ats.source_name(entry)
+        progress(f"fetching {src}")
         try:
             postings = ats.fetch_board(client, entry)
             u = db.upsert_postings(conn, src, postings, full_snapshot=True)
@@ -131,14 +141,15 @@ def requeue_with_description(conn: sqlite3.Connection) -> int:
 
 def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profile,
                  report: RunReport, *, limit: int, client: httpx.Client | None,
-                 runner: Runner = _run) -> None:
+                 runner: Runner = _run, progress: Progress = _quiet) -> None:
     rows = conn.execute(
         """SELECT * FROM postings WHERE stage = 'queued' AND active = 1
            ORDER BY priority DESC, posted_at DESC, id LIMIT ?""", (limit,),
     ).fetchall()
     batch: list[tuple[int, Posting]] = []
     enricher = Enricher(client) if client else None
-    for r in rows:
+    for i, r in enumerate(rows, 1):
+        progress(f"getting descriptions {i}/{len(rows)}")
         p = db.row_to_posting(r)
         if enricher and not p.description and (desc := enricher.description(p)):
             with conn:
@@ -148,6 +159,7 @@ def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profil
         batch.append((r["id"], p))
 
     # Claude calls run in parallel; all DB writes stay on this thread.
+    progress(f"scoring 0/{len(batch)}")
     with ThreadPoolExecutor(max_workers=interests.scoring.concurrency) as pool:
         futures = {pool.submit(score_posting, p, interests, profile, runner): pid
                    for pid, p in batch}
@@ -163,11 +175,13 @@ def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profil
                 log.warning("scoring posting #%d failed: %s", pid, outcome.error)
                 db.record_score_failure(conn, pid)
                 report.score_failures += 1
+            progress(f"scoring {report.scored + report.score_failures}/{len(batch)}")
 
 
 def run(conn: sqlite3.Connection, interests: Interests, profile: Profile, *,
         fetch: bool = True, score: bool = True, limit: int | None = None, refilter: bool = False,
-        client: httpx.Client | None = None, runner: Runner = _run) -> RunReport:
+        client: httpx.Client | None = None, runner: Runner = _run,
+        progress: Progress = _quiet) -> RunReport:
     report = RunReport()
     run_id = db.start_run(conn)
     own_client = client is None
@@ -175,14 +189,16 @@ def run(conn: sqlite3.Connection, interests: Interests, profile: Profile, *,
     error: str | None = None
     try:
         if fetch:
-            fetch_all(conn, client, interests, report)
+            fetch_all(conn, client, interests, report, progress)
+        progress("prefiltering")
         if refilter:
             log.info("refilter: %d postings reset", reset_for_refilter(conn))
         prefilter_new(conn, interests, profile, report)
         report.rescored = requeue_with_description(conn)
         if score:
             score_queued(conn, interests, profile, report, client=client, runner=runner,
-                         limit=limit or interests.scoring.max_postings_per_run)
+                         limit=limit or interests.scoring.max_postings_per_run,
+                         progress=progress)
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
         raise
