@@ -5,6 +5,9 @@ Because there is no login, two request guards stand in for one:
 - Every state-changing request must carry the `HX-Request` header that htmx
   sends. A cross-site <form> can't set custom headers, so a job posting page
   open in another tab can't POST here (e.g. to approve text).
+  The one exception is /mcp (Claude Code's tools), which instead requires a JSON
+  body (a cross-site page can't send one without a CORS preflight) and rejects
+  any foreign Origin.
 
 Posting and question text is untrusted: Jinja autoescaping stays on, and links
 are only rendered for http(s) URLs.
@@ -24,14 +27,20 @@ import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse,
+                               Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from mcp.server.transport_security import TransportSecuritySettings
+
 from .. import adapt, adapt_guard, db, workflow
-from ..config import ConfigError, load_interests
+from ..autofill.service import latest_resume
+from ..mcp_server import build_server
+from ..config import ConfigError, load_interests, load_profile
 from ..library import Library, LibraryError
 from ..schemas.answer import word_count
 from ..schemas.score import lane_for
@@ -42,6 +51,7 @@ log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 DEFAULT_ALLOWED_HOSTS = "internships,*.ts.net,localhost,127.0.0.1,100.*,testserver"
 LANE_LIMIT = 50
+MCP_PATH = "/mcp"
 
 
 def _host_allowed(host: str, patterns: list[str]) -> bool:
@@ -71,10 +81,18 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                os.environ.get("INTERNBOT_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS).split(",")
                if p.strip()]
 
+    mcp = build_server(root)
+    mcp_routes = mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
+        # Host/Origin are checked by our own guards middleware below.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    ).routes
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = asyncio.create_task(_scheduler(root, run_at)) if scheduler else None
-        yield
+        async with mcp.session_manager.run():
+            yield
         if task:
             task.cancel()
 
@@ -88,10 +106,23 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     templates.env.globals["http_url"] = _http_url
     templates.env.globals["APP_STATUSES"] = workflow.APP_STATUSES
 
+    app.router.routes.extend(mcp_routes)
+
     @app.middleware("http")
     async def guards(request: Request, call_next):
         if not _host_allowed(request.headers.get("host", ""), allowed):
             return PlainTextResponse("host not allowed", status_code=400)
+        if request.url.path == MCP_PATH:
+            # The MCP endpoint takes JSON POSTs from Claude Code, not htmx. A web page
+            # can't send a cross-site application/json POST without a CORS preflight
+            # (which gets no CORS headers here), and browsers always send Origin.
+            origin = request.headers.get("origin")
+            if origin and not _host_allowed(urlsplit(origin).netloc, allowed):
+                return PlainTextResponse("origin not allowed", status_code=403)
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if request.method == "POST" and ctype != "application/json":
+                return PlainTextResponse("MCP requests must be application/json", status_code=415)
+            return await call_next(request)
         if request.method not in ("GET", "HEAD", "OPTIONS") \
                 and request.headers.get("hx-request") != "true":
             return PlainTextResponse("state changes must come from the app (HX-Request)",
@@ -241,7 +272,19 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             return render(request, "error.html", message=f"No application #{aid}")
         qids = [r["id"] for r in conn.execute(
             "SELECT id FROM questions WHERE application_id = ? ORDER BY id", (aid,))]
-        return render(request, "workspace.html", a=a,
+        run = conn.execute("SELECT * FROM fill_runs WHERE application_id = ? ORDER BY id DESC "
+                           "LIMIT 1", (aid,)).fetchone()
+        fill = None
+        if run is not None:
+            fields = json.loads(run["fields"])
+            fill = {"run": run, "count": len(fields),
+                    "flagged": [f for f in fields if f["action"] == "leave_blank"],
+                    "paused": [f for f in fields if f["action"] == "ask_colin"],
+                    "mismatched": [f for f in fields if f.get("check") == "mismatch"],
+                    "filled": sum(f["action"] in ("fill", "choose", "set_checkbox",
+                                                  "upload_resume", "paste_answer")
+                                  for f in fields)}
+        return render(request, "workspace.html", a=a, fill=fill,
                       questions=[question_ctx(conn, qid) for qid in qids])
 
     @app.post("/applications/{aid}/questions")
@@ -351,6 +394,37 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         workflow.delete_question(conn, qid)
         return HTMLResponse("")
 
+    # --- autofill (Phase 3) -----------------------------------------------------
+
+    @app.get("/resume/latest.pdf")
+    def resume_latest():
+        r = latest_resume(root)
+        if r is None:
+            return PlainTextResponse("no resume PDF in data/resume/", status_code=404)
+        return FileResponse(r.path, media_type="application/pdf", filename=r.filename,
+                            headers={"X-Resume-SHA256": r.sha256, "Cache-Control": "no-store"})
+
+    @app.get("/apply/{aid}")
+    def apply_page(request: Request, conn: Conn, aid: int):
+        """Fallback with no MCP: profile facts and approved answers on one plain page,
+        for Claude in Chrome's side panel to read while filling the application tab."""
+        a = conn.execute(
+            """SELECT a.*, p.company, p.title, p.url FROM applications a
+               JOIN postings p ON p.id = a.posting_id WHERE a.id = ?""", (aid,)).fetchone()
+        if a is None:
+            return render(request, "error.html", message=f"No application #{aid}")
+        try:
+            profile, perr = load_profile(root), None
+        except ConfigError as e:
+            profile, perr = None, str(e)
+        facts = _profile_rows(profile) if profile else []
+        questions = conn.execute("SELECT id, prompt, char_limit, status, approved_text "
+                                 "FROM questions WHERE application_id = ? ORDER BY id",
+                                 (aid,)).fetchall()
+        return render(request, "apply.html", a=a, facts=facts, profile_error=perr,
+                      missing=profile.missing_fields() if profile else [],
+                      questions=questions, resume=latest_resume(root))
+
     # --- answer library ---------------------------------------------------------
 
     def uses_by_answer(conn: sqlite3.Connection) -> dict[str, list[dict]]:
@@ -425,6 +499,24 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     templates.env.globals["word_count"] = word_count
     return app
+
+
+def _profile_rows(profile) -> list[tuple[str, str, str]]:
+    """(section, field path, value) for every set profile field, in file order."""
+    rows: list[tuple[str, str, str]] = []
+
+    def walk(obj, prefix: str, section: str) -> None:
+        data = obj.model_dump(mode="json") if hasattr(obj, "model_dump") else obj
+        for k, v in data.items():
+            path = f"{prefix}{k}"
+            if isinstance(v, dict):
+                walk(v, path + ".", section or k)
+            elif v is not None and k != "version":
+                shown = "Yes" if v is True else "No" if v is False else str(v)
+                rows.append((section or k, path, shown))
+
+    walk(profile, "", "")
+    return rows
 
 
 def _tags(s: str) -> list[str]:

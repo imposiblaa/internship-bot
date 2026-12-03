@@ -146,6 +146,16 @@ def cmd_serve(root: Path, host: str, port: int, at: str, scheduler: bool) -> int
     return 0
 
 
+def cmd_mcp(root: Path) -> int:
+    """MCP over stdio for local development (the server normally runs at /mcp)."""
+    from .mcp_server import build_server
+
+    logging.getLogger().handlers.clear()  # stdout is the protocol channel
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    build_server(root).run("stdio")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="internbot")
@@ -173,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--at", default=os.environ.get("INTERNBOT_RUN_AT", "07:00"),
                    help="HH:MM local time (set TZ); default $INTERNBOT_RUN_AT or 07:00")
     d.add_argument("--run-now", action="store_true")
+    sub.add_parser("mcp", help="the app's tools for Claude Code, over stdio (local dev; "
+                               "`serve` also serves them at /mcp)")
     args = p.parse_args(argv)
     root = (args.data or data_dir()).resolve()
 
@@ -188,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_inbox(root, lanes=args.lane or ["strong", "stretch"], limit=args.n)
         case "serve":
             return cmd_serve(root, args.host, args.port, args.at, not args.no_scheduler)
+        case "mcp":
+            return cmd_mcp(root)
         case "daemon":
             return cmd_daemon(root, args.at, args.run_now)
     return 2

@@ -61,3 +61,8 @@ mark.name { background: var(--name-bg); color: inherit; }
 .htmx-indicator { display: none; } .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
 .controls { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; margin: .5rem 0; }
 .filter { margin: .5rem 0 1rem; }
+.banner { background: var(--card); border: 1px solid var(--warn); border-radius: 8px; padding: .6rem .75rem; }
+table.facts { border-collapse: collapse; width: 100%; background: var(--card); }
+table.facts th, table.facts td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.facts code { font-size: .85rem; color: var(--muted); }
+.fill-run ul { margin: .25rem 0 .5rem 1.25rem; padding: 0; }

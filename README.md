@@ -3,7 +3,8 @@
 Local-first internship search assistant. See [PLAN.md](PLAN.md) for the design and
 [CLAUDE.md](CLAUDE.md) for the rules every Claude session follows.
 
-**Built so far: Phase 0 (data files + schemas), Phase 1 (discovery), Phase 2 (Answer Studio).**
+**Built so far: Phase 0 (data files + schemas), Phase 1 (discovery), Phase 2 (Answer Studio),
+Phase 3 (autofill tools; not yet tried on a real application).**
 
 ## How discovery works
 
@@ -49,8 +50,44 @@ off any public proxy.
   the rest of the batch right away.
 - The app never submits anything. You click Submit on the real site.
 
-Questions are added by hand in the workspace for now. Phase 3 adds tools so Claude in
-Chrome can queue them during pass 1.
+Questions can be added by hand in the workspace, or queued by Claude in Chrome during
+autofill pass 1 (below).
+
+## Autofill (Claude Code + Chrome on the laptop)
+
+Answer Studio also serves the app's tools over MCP at `http://internships/mcp`. Claude
+Code on the laptop (`claude --chrome`, started in this repo) picks them up from
+[.mcp.json](.mcp.json) and drives your own Chrome. Two slash commands run the passes:
+
+| Command | What happens |
+| --- | --- |
+| `/apply-pass1 42 43` | Opens each application, reads every field, asks `fill_plan` what goes where, fills facts, uploads the resume, queues open-ended questions, stops before Submit, reports what was flagged |
+| `/apply-pass2 42` | Reopens the form, pastes your **approved** answers word for word, re-checks every field against the profile, stops before Submit |
+
+**What decides each field is code, not Claude** (`autofill/fields.py`): Claude sends the
+field labels/options it reads, and `fill_plan` answers per field:
+
+| Action | Meaning |
+| --- | --- |
+| `fill` / `choose` / `set_checkbox` | A value from `profile.yaml` (choices go through the EEO/choice matcher: exactly one confident option, or nothing) |
+| `upload_resume` | The newest PDF in `data/resume/` (`/resume/latest.pdf`) |
+| `queued` | Open-ended question, now in the workspace for you. Field stays empty |
+| `paste_answer` | Pass 2: your approved answer, pasted verbatim |
+| `leave_blank` | Missing from the profile, no matching option, or no rule. Flagged with a reason |
+| `ask_colin` | Passwords, signatures, attestations, CAPTCHAs, SSN/bank/DOB, uploads other than the resume |
+
+The workspace shows the last run's flags, and `/apply/<id>` is a plain "fill sheet"
+(profile + approved answers) for when MCP isn't set up. Short factual questions with no
+rule ("How did you hear about us?") are flagged; add an answer under `short_answers` in
+`profile.yaml` (the slug's words must all appear in the label, e.g. `how_did_you_hear`).
+
+Tools: `get_profile`, `get_resume`, `list_inbox`, `add_postings`, `list_applications`,
+`get_application`, `fill_plan`, `queue_question`, `get_answer` (approved text or "not
+ready"), `log_status`. None of them can approve an answer.
+
+`/mcp` skips the HX-Request guard (Claude Code isn't htmx), so instead it requires a JSON
+body (a web page can't send one cross-site without a CORS preflight) and rejects any
+foreign `Origin`. The Host allow-list still applies.
 
 ## Data
 
@@ -73,6 +110,7 @@ internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + daily run
 internbot run [--no-score] [--max N] [--refilter] [--no-fetch]
 internbot inbox [--lane strong|stretch|skip] [-n 25]
 internbot daemon [--at 07:00] [--run-now]        # daily run only, no web app
+internbot mcp                                    # app tools over stdio (local dev)
 ```
 
 `--refilter` re-applies the prefilter to unscored postings after you edit `interests.yaml`.
@@ -88,6 +126,12 @@ uv run internbot --data <scratch-dir> serve      # http://127.0.0.1:8000
 
 On the Windows laptop, set `UV_PROJECT_ENVIRONMENT` to a folder outside OneDrive
 (OneDrive locks files in `.venv`).
+
+Try autofill locally without touching a real site: `tests/fixtures/application_form.html`
+is a made-up application form (with a prompt-injection line and an SSN field). Serve it
+with `python -m http.server` from `tests/fixtures/`, point a scratch posting's URL at it,
+and run `/apply-pass1` against `http://127.0.0.1:8000/mcp` (`claude mcp add --transport
+http internbot-dev http://127.0.0.1:8000/mcp`).
 
 ## Deploy (Ubuntu + Dockge)
 
