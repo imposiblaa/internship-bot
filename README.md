@@ -4,7 +4,9 @@ Local-first internship search assistant. See [PLAN.md](PLAN.md) for the design a
 [CLAUDE.md](CLAUDE.md) for the rules every Claude session follows.
 
 **Built so far: Phase 0 (data files + schemas), Phase 1 (discovery), Phase 2 (Answer Studio),
-Phase 3 (autofill tools; not yet tried on a real application).**
+Phase 3 (autofill tools; not yet tried on a real application), Phase 4 (automation: run
+history, deadline reminders, weekly tuning, email → status, question families, company
+research and talking points).**
 
 ## How discovery works
 
@@ -89,6 +91,86 @@ ready"), `log_status`. None of them can approve an answer.
 body (a web page can't send one cross-site without a CORS preflight) and rejects any
 foreign `Origin`. The Host allow-list still applies.
 
+## Phase 4 screens
+
+| Screen | What you do there |
+| --- | --- |
+| **Questions** | Every open question across applications, grouped into families (project, why this company, teamwork, challenge...). The longest-limit question in each family is marked **answer first**; company-specific prompts are flagged |
+| **Tuning** | Skip reasons as a chart, and Claude's proposed `interests.yaml` edits. **Accept** writes the one edit (comments kept, file re-validated); deal-breaker edits re-filter unscored postings |
+| **Status** | Run history, failing sources, scoring backlog, Claude cost for the week, deadlines, and what's waiting on you. Same as `internbot status` |
+| **Due soon** | A strip on the Inbox and Tracker for unsubmitted applications due within 7 days |
+
+**Weekly tuning** runs after the daily run once a week when there are 3+ new skips (or
+**Propose now**). Claude (tools off, schema-constrained, posting titles escaped) may only
+propose `add`/`remove` on known list paths; code drops anything else (value already there,
+not there to remove, evidence that isn't one of your skipped postings).
+
+**Help me think** (when nothing in your library fits): up to 3 short questions from Claude,
+checked in code (each ends in "?", at most 15 words, no first person). **Check typos** lists
+misspelled words that are really in your text with a one-word fix; you make the fix.
+
+**Deadline pushes (optional):** set `INTERNBOT_NTFY_URL` to an [ntfy](https://ntfy.sh)
+topic URL (self-hosted, or `https://ntfy.sh/<long-random-topic>`). The daily run sends one
+push per application at 3 days, 1 day and on the day: company, role, deadline and answer
+count only.
+
+**Re-scoring:** a posting scored from its title alone is re-scored once when a description
+shows up later.
+
+**Demo data:** `uv run python scripts/seed_demo.py /tmp/internbot-demo` fills a scratch dir
+with made-up postings, applications, questions, emails and runs, so every screen has
+something on it. Then `uv run internbot --data /tmp/internbot-demo serve --no-scheduler`.
+
+## Email status updates (Phase 4)
+
+Confirmation, rejection, interview, assessment and offer emails become **suggested** status
+changes on the Tracker page. Nothing moves until you click **Apply** (or **Dismiss**).
+The server never touches Gmail and holds no passwords; emails come in two ways:
+
+- `/check-email [days]` in Claude Code on the laptop (default 14 days): Claude searches your
+  Gmail with its Gmail connector and calls the `report_email` MCP tool once per application
+  email. It only reads: never replies, deletes, labels, or clicks links, and never calls
+  `log_status` itself.
+- **Paste an email** on the Tracker page (sender, subject, body).
+
+Everything is code (`emails.py`, no LLM). Fixed phrases pick the kind (a rejection that
+also thanks you for applying is a rejection). The company name (ignoring Inc/LLC/Corp,
+whole words only; short or common names only from the sender) picks the application; when
+two match, you pick it in the Tracker. Suggestions never move an application backwards (a
+late confirmation for an app in Interview suggests nothing). Only the sender, subject and
+a 300-character snippet are stored, deduped by Gmail message id. Email text is untrusted:
+shown escaped, links never rendered.
+
+| Kind | Suggests |
+| --- | --- |
+| confirmation | Submitted |
+| interview, assessment, offer | Interview |
+| rejection | Closed |
+| other | nothing |
+
+## Company research and talking points
+
+Each question in the workspace has a talking-points panel (PLAN §8) with three parts,
+all fragments to think about, never text to paste (there's no copy or insert button):
+
+- **Company research:** "Research <company>" starts one `claude -p` run with only
+  `WebSearch,WebFetch` (no MCP servers, empty temp dir, `--max-turns` and
+  `--max-budget-usd` per depth). Claude gets the company name, the role title and
+  which of *your* interests.yaml keywords the posting mentions, matched in code; the
+  posting text itself never goes in. It returns points (`team`/`news`/`tech`/`values`,
+  each with a source link) that are re-checked in code: at most 10 words, no first
+  person, not a sentence, http(s) source, max 12. Bad points are dropped.
+  Depths: light (3-4 searches, 2-3 pages), standard (~8/5), deep (~15/10). The default
+  is `scoring.research_depth_default`, or a watchlist entry's `research_depth`.
+  Results are saved per company and reused for 30 days; "Dig deeper" reruns one depth up.
+  `scoring.research_runs_per_day` (default 5) caps runs per rolling 24 hours.
+- **Your own material:** which `## ` sections of `data/resume/projects.md` share words
+  with the prompt (headings only), and matching tags in your answer library.
+- **The prompt itself:** the prompt split into the parts it asks for.
+
+Approving your own text is refused if it copies 8+ words in a row from the company's
+latest research points.
+
 ## Data
 
 Everything personal lives in `./data` (git-ignored here; make it its own private repo):
@@ -109,6 +191,7 @@ internbot validate                # check YAML + answers, list missing profile f
 internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + daily run
 internbot run [--no-score] [--max N] [--refilter] [--no-fetch]
 internbot inbox [--lane strong|stretch|skip] [-n 25]
+internbot status [-n 10]                         # runs, failing sources, backlog, deadlines
 internbot daemon [--at 07:00] [--run-now]        # daily run only, no web app
 internbot mcp                                    # app tools over stdio (local dev)
 ```

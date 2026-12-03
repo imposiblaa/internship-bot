@@ -32,6 +32,7 @@ class RunReport:
     queued: int = 0
     scored: int = 0
     score_failures: int = 0
+    rescored: int = 0
     cost_usd: float = 0.0
     backlog: int = 0
 
@@ -41,6 +42,8 @@ class RunReport:
                    f"{self.filtered} + {self.duplicates} duplicates, queued {self.queued}")
         out.append(f"scored {self.scored} (failed {self.score_failures}), "
                    f"cost ${self.cost_usd:.3f}, still queued {self.backlog}")
+        if self.rescored:
+            out.append(f"re-queued {self.rescored} title-only scores now that a description exists")
         return out
 
 
@@ -113,6 +116,19 @@ def reset_for_refilter(conn: sqlite3.Connection) -> int:
         ).rowcount
 
 
+def requeue_with_description(conn: sqlite3.Connection) -> int:
+    """Postings scored from the title alone get ONE re-score once a description shows up
+    (scores.with_description = 0 -> rescoring sets it to 1, so it can't loop). Scores from
+    before migration #4 have NULL there and are left alone."""
+    with conn:
+        return conn.execute(
+            """UPDATE postings SET stage = 'queued', priority = priority + 1000
+               WHERE stage = 'scored' AND active = 1
+                 AND description IS NOT NULL AND description != ''
+                 AND id IN (SELECT posting_id FROM scores WHERE with_description = 0)"""
+        ).rowcount
+
+
 def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profile,
                  report: RunReport, *, limit: int, client: httpx.Client | None,
                  runner: Runner = _run) -> None:
@@ -153,20 +169,27 @@ def run(conn: sqlite3.Connection, interests: Interests, profile: Profile, *,
         fetch: bool = True, score: bool = True, limit: int | None = None, refilter: bool = False,
         client: httpx.Client | None = None, runner: Runner = _run) -> RunReport:
     report = RunReport()
+    run_id = db.start_run(conn)
     own_client = client is None
     client = client or make_client()
+    error: str | None = None
     try:
         if fetch:
             fetch_all(conn, client, interests, report)
         if refilter:
             log.info("refilter: %d postings reset", reset_for_refilter(conn))
         prefilter_new(conn, interests, profile, report)
+        report.rescored = requeue_with_description(conn)
         if score:
             score_queued(conn, interests, profile, report, client=client, runner=runner,
                          limit=limit or interests.scoring.max_postings_per_run)
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+        raise
     finally:
         if own_client:
             client.close()
-    report.backlog = conn.execute(
-        "SELECT COUNT(*) FROM postings WHERE stage = 'queued' AND active = 1").fetchone()[0]
+        report.backlog = conn.execute(
+            "SELECT COUNT(*) FROM postings WHERE stage = 'queued' AND active = 1").fetchone()[0]
+        db.finish_run(conn, run_id, report, error)
     return report

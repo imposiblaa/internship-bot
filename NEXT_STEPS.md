@@ -1,6 +1,7 @@
 # Next steps
 
-Status as of 2026-11-30: **Phase 0 and Phase 1 are built** (branch `phase-0-1-discovery`,
+Status as of 2026-12-02: **Phase 4 is built** on `phase-4-automation` (draft PR, stacked on
+`phase-3-autofill`). Earlier status (2026-11-30): **Phase 0 and Phase 1 are built** (branch `phase-0-1-discovery`,
 commit `45fdcf5`, not yet pushed). 107 tests pass. Fetch → diff → prefilter → score was
 smoke-tested against live SimplifyJobs + Greenhouse/Lever/Ashby data and the real `claude` CLI.
 The Docker image has **not** been built yet (no Docker on the dev laptop; CI will be the first build).
@@ -234,11 +235,34 @@ Design decisions worth knowing:
 - **[Agent] Dates:** `<input type=date>` for graduation is flagged (profile has only
   year-month). Decide on a day convention with Colin if this shows up often.
 
-## 5. Phase 4: automation (later)
+## 5. Phase 4: automation (built; see README "Phase 4 screens")
 
-Weekly `interests.yaml` tuning proposals from skip reasons (Colin accepts or rejects each);
-Gmail confirmation/rejection → status; deadline reminders; batch question grouping (§7.7);
-company research runs for talking points, with the depth caps in PLAN's table.
+Built on branch `phase-4-automation` (stacked on `phase-3-autofill`). Migration #4 adds
+`runs`, `tuning_proposals`, `email_events`, `company_research`, `question_helpers`,
+`reminders_sent` and `scores.with_description`.
+
+| Path | What |
+| --- | --- |
+| `status.py`, `cli.py status`, `/status` | Run history (written by `pipeline.run`, errors included), failing sources, backlog, weekly cost |
+| `pipeline.requeue_with_description` | One re-score for title-only scores once a description exists (old NULL rows left alone) |
+| `reminders.py`, `/due` | Due-soon list; optional ntfy pushes at 3/1/0 days, each once (`reminders_sent`) |
+| `tuning.py`, `/tuning` | Weekly proposals (tools off, path enum, code validation); Accept edits interests.yaml with ruamel, re-validates, writes atomically |
+| `families.py`, `/questions` | §7.7 grouping in code, "answer first" = longest limit, company-specific flag |
+| `helpers.py` | §7.5 "Help me think" questions + typo flags, both validated in code |
+| `emails.py`, `report_email` MCP tool, `/check-email`, Tracker panel | Email → suggested status, code-only classification; Colin applies |
+| `research.py`, `talking_points.py`, `_talking_points.html` | §8 company research (WebSearch/WebFetch only, depth caps, 30-day reuse, daily cap) and the talking-points panel; approving own text that copies 8+ words of a point is refused |
+| `scripts/seed_demo.py` | Made-up data for every screen |
+
+### Phase 4 follow-ups
+
+- **[Colin] Try it:** run `/check-email` once on the laptop (Gmail connector) and check the
+  suggestions; click Research on one application (first live research run; the CLI in
+  the dev VM wasn't logged in, so research and Help me think are only tested with a fake
+  `claude`). Check whether light depth's 12 turns are enough.
+- **[Colin] Optional:** set `INTERNBOT_NTFY_URL` in the stack's `.env` for deadline pushes.
+- **[Agent] Embedding rerank (§7.1)** behind `suggest.Ranker` is still not built (optional
+  dependency group).
+- **[Agent]** Hide `other`-kind email events if they turn out to be noise.
 
 ---
 

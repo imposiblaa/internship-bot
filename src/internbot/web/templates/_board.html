@@ -10,6 +10,7 @@
         {% if a.nq %}{{ a.nq_done }}/{{ a.nq }} answers approved{% else %}no questions yet{% endif %}
         {% if a.deadline %}· <span class="{% if a.deadline < today %}err{% endif %}">due {{ a.deadline }}</span>{% endif %}
       </div>
+      {% if a.nq %}<div class="progress" title="{{ a.nq_done }}/{{ a.nq }} approved"><span style="--p: {{ (a.nq_done / a.nq * 100)|round(0) }}"></span></div>{% endif %}
       <form hx-post="/applications/{{ a.id }}/status" hx-trigger="change" hx-target="#board" hx-swap="outerHTML">
         <input type="hidden" name="view" value="board">
         <select name="status" aria-label="Status">

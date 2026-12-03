@@ -1,0 +1,41 @@
+{# Company research status + points for one application. Polls while a run is going. #}
+<div class="research"
+     hx-get="/applications/{{ aid }}/research?view={{ view }}"
+     hx-trigger="{% if running %}every 3s{% else %}research-started from:body{% endif %}"
+     hx-swap="outerHTML">
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  {% if running %}
+    <p class="muted">Researching {{ company }} ({{ run_depth }})… this takes a minute or two.</p>
+  {% elif failed %}
+    <p class="warn">Last research run failed: {{ failed.error or "unknown error" }}</p>
+  {% endif %}
+
+  {% if done %}
+    <div class="meta">{{ done.depth }} research ·
+      {% if age_days < 1 %}today{% else %}{{ age_days|int }} day{{ "s" if age_days|int != 1 }} ago{% endif %}
+      {% if done.cost_usd is not none %} · ${{ "%.2f"|format(done.cost_usd) }}{% endif %}
+      {% if stale %} · <span class="warn">older than 30 days</span>{% endif %}</div>
+    {% if view == "line" %}<details><summary>{{ points|length }} point{{ "s" if points|length != 1 }} about {{ company }}</summary>{% endif %}
+    <ul class="points">
+      {% for p in points %}
+      <li><span class="chip">{{ p.kind }}</span> {{ p.text }}
+        {% if p.url %}<a class="meta" href="{{ p.url }}" target="_blank" rel="noopener noreferrer nofollow">{{ p.host }} ↗</a>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% if view == "line" %}</details>{% endif %}
+  {% endif %}
+
+  {% if not running %}
+  <div class="actions">
+    {% if not done or stale %}
+      <button hx-post="/applications/{{ aid }}/research" hx-vals='{"view": "{{ view }}"}'
+              hx-target="closest .research" hx-swap="outerHTML" hx-disabled-elt="this">
+        {% if done %}Refresh research ({{ depth }}){% elif failed %}Try again ({{ depth }}){% else %}Research {{ company }} ({{ depth }}){% endif %}</button>
+    {% endif %}
+    {% if done and next_depth %}
+      <button hx-post="/applications/{{ aid }}/research" hx-vals='{"view": "{{ view }}", "deeper": "1"}'
+              hx-target="closest .research" hx-swap="outerHTML" hx-disabled-elt="this">Dig deeper ({{ next_depth }})</button>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

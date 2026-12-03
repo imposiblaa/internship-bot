@@ -1,0 +1,48 @@
+<div id="tuning">
+  {% if note %}<p class="ok" role="status">{{ note }}</p>{% endif %}
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  <div class="grid-2">
+    <section class="card">
+      <h2>Why you skipped <span class="count">last 30 days</span></h2>
+      {% if reasons %}
+      {% set top = reasons[0][1] %}
+      <ul class="bars">
+        {% for r, n in reasons[:12] %}
+        <li><span class="bar-label">{{ r }}</span><span class="bar" style="--w: {{ (n / top * 100)|round(0) }}%"></span><span class="bar-n">{{ n }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">No skips yet. Skip a posting from the Inbox with a one-word reason.</p>{% endif %}
+    </section>
+    <section class="card">
+      <h2>Ask for proposals</h2>
+      <p class="meta">Runs by itself once a week after the daily run when there are {{ min_skips }}+ new skips.
+        {% if last %}Last run {{ last[:10] }}.{% endif %}</p>
+      <form hx-post="/tuning/propose" hx-target="#tuning" hx-swap="outerHTML" hx-disabled-elt="find button" hx-indicator="#tun-ind">
+        <button class="primary" {% if skips < min_skips %}disabled title="needs {{ min_skips }} skipped postings"{% endif %}>Propose now</button>
+        <span id="tun-ind" class="htmx-indicator muted">asking Claude…</span>
+      </form>
+      <p class="meta">{{ skips }} skipped posting{{ 's' if skips != 1 }} in the window.</p>
+    </section>
+  </div>
+
+  <h2>Proposals</h2>
+  {% for p in props %}{% set r = p.r %}
+  <article class="card proposal-card status-{{ r.status }}">
+    <div class="row">
+      <span class="pill {% if r.op == 'add' %}ok{% else %}err{% endif %}">{{ r.op }}</span>
+      <code class="value">{{ r.value }}</code>
+      <span class="muted">{% if r.op == 'add' %}to{% else %}from{% endif %}</span>
+      <code>{{ r.path }}</code>
+      <span class="grow"></span>
+      {% if r.status == 'open' %}
+      <button class="primary" hx-post="/tuning/{{ r.id }}/accept" hx-target="#tuning" hx-swap="outerHTML">Accept</button>
+      <button hx-post="/tuning/{{ r.id }}/reject" hx-target="#tuning" hx-swap="outerHTML">Reject</button>
+      {% else %}<span class="badge">{{ r.status }}</span>{% endif %}
+    </div>
+    <p class="meta">{{ paths.get(r.path, '') }}{% if r.why %} · {{ r.why }}{% endif %}</p>
+    {% if p.postings %}<div class="chips">{% for e in p.postings %}<span class="chip">{{ e.company }}: {{ e.title }}</span>{% endfor %}</div>{% endif %}
+  </article>
+  {% else %}
+  <p class="muted">No proposals yet.</p>
+  {% endfor %}
+</div>

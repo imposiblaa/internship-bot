@@ -1,0 +1,56 @@
+{# Phase 4: application emails -> suggested status changes. Email text is untrusted:
+   autoescaped, and no links from emails are ever rendered. #}
+{% if not email_loaded %}
+<section id="emails" hx-get="/emails/panel" hx-trigger="load" hx-swap="outerHTML"></section>
+{% else %}
+<section id="emails" class="emails">
+  {% if email_error %}<p class="err" role="alert">{{ email_error }}</p>{% endif %}
+  {% if email_notice %}<p class="muted" role="status">{{ email_notice }}</p>{% endif %}
+  {% if email_events %}
+  <h2>From your email <span class="count">{{ email_events|length }}</span></h2>
+  <p class="muted">Nothing moves until you click Apply.</p>
+  {% for e in email_events %}
+  <article class="card email" id="email-{{ e.id }}">
+    <div class="chips">
+      <span class="chip{% if e.kind == 'rejection' %} flag{% endif %}">{{ e.kind }}</span>
+      {% if e.received_at %}<span class="meta">{{ e.received_at[:10] }}</span>{% endif %}
+    </div>
+    <div class="title">{{ e.subject or "(no subject)" }}</div>
+    <div class="meta">{{ e.sender }}</div>
+    {% if e.snippet %}<details><summary class="meta">Snippet</summary><p class="meta">{{ e.snippet }}</p></details>{% endif %}
+    <form class="email-app" hx-post="/emails/{{ e.id }}/application" hx-trigger="change"
+          hx-target="#emails" hx-swap="outerHTML">
+      <label class="meta">Application
+        <select name="application_id">
+          <option value="" {% if e.application_id is none %}selected{% endif %}>— pick one —</option>
+          {% for a in email_apps %}
+          <option value="{{ a.id }}" {% if a.id == e.application_id %}selected{% endif %}>{{ a.company }} · {{ a.title }} ({{ status_labels[a.status] }})</option>
+          {% endfor %}
+        </select>
+      </label>
+    </form>
+    <div class="meta">
+      {% if e.application_id is none %}No application matched. Pick one to see a suggestion.
+      {% elif e.suggestion %}Suggested: {{ status_labels[e.app_status] }} → <strong>{{ status_labels[e.suggestion] }}</strong>
+      {% else %}No change suggested (it's {{ status_labels[e.app_status] }}).{% endif %}
+    </div>
+    <div class="actions">
+      {% if e.application_id is not none and e.suggestion %}
+      <button class="primary" hx-post="/emails/{{ e.id }}/apply" hx-target="#emails" hx-swap="outerHTML">Apply</button>
+      {% endif %}
+      <button hx-post="/emails/{{ e.id }}/dismiss" hx-target="#emails" hx-swap="outerHTML">Dismiss</button>
+    </div>
+  </article>
+  {% endfor %}
+  {% endif %}
+  <details class="paste-email">
+    <summary>Paste an email</summary>
+    <form hx-post="/emails/paste" hx-target="#emails" hx-swap="outerHTML">
+      <label>From <input name="sender" placeholder="Example Co Recruiting &lt;jobs@example.com&gt;" maxlength="1000"></label>
+      <label>Subject <input name="subject" maxlength="2000"></label>
+      <label>Body <textarea name="body" rows="6"></textarea></label>
+      <div class="actions"><button class="primary" type="submit">Add</button></div>
+    </form>
+  </details>
+</section>
+{% endif %}

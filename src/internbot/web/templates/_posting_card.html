@@ -1,6 +1,6 @@
 <article class="card posting" id="posting-{{ r.id }}">
   <div class="row">
-    <span class="score">{{ r.score }}</span>
+    <span class="score" style="--s: {{ r.score }}" title="fit {{ r.score }}/100"><span>{{ r.score }}</span></span>
     <div class="grow">
       <div class="title">
         {% set u = http_url(r.url) %}
