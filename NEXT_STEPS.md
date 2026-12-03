@@ -89,11 +89,9 @@ picked up from this file alone). Agent tasks list their dependencies.
   `status` prints the last N runs, backlog size, sources whose `fetch_state.last_error`
   is set, and postings stuck in `score_failed`. Write from `pipeline.run`. Tests: a
   failed source shows up in `status`.
-- **[Agent] SmartRecruiters enrichment.** ~75 active Simplify listings use
-  `jobs.smartrecruiters.com/<company>/<id>`. Public API:
-  `https://api.smartrecruiters.com/v1/companies/{company}/postings/{id}` (verify the shape
-  with a live request first). Add it to `fetchers/enrich.py` the same way as Lever,
-  with respx tests. Workday has no public API, so skip it.
+- ~~**[Agent] SmartRecruiters enrichment.**~~ Done on `smartrecruiters-enrich`
+  (`jobAd.sections.*.text` from `api.smartrecruiters.com/v1/companies/{company}/postings/{id}`).
+  Workday has no public API, so skip it.
 - **[Agent] Re-score when a description shows up.** Postings scored title-only that later
   get a description (enrichment succeeded on a later run, or an upsert added one) could be
   re-queued once. Add a `scored_with_description` flag on `scores`, plus a rule in

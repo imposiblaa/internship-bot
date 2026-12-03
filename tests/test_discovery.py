@@ -10,6 +10,7 @@ from internbot import db, pipeline
 from internbot.cli import main, next_run
 from internbot.fetchers import ats, simplify
 from internbot.fetchers._util import make_client
+from internbot.fetchers.enrich import Enricher
 from internbot.models import Posting, dedup_key
 from internbot.prefilter import check, has_term, posting_seasons, priority
 from internbot.schemas.profile import Profile
@@ -142,6 +143,51 @@ def test_ashby_parse_skips_unlisted_and_adds_remote():
 def test_ats_parsers_tolerate_garbage(bad):
     for parse in ats.PARSERS.values():
         assert parse(bad, "X", "x") == []
+
+
+# Shaped like a real /v1/companies/{company}/postings/{id} response (trimmed).
+SR_POSTING = {
+    "id": "744000111222333", "name": "Hardware Engineering Intern",
+    "company": {"name": "Sr Co", "identifier": "SrCo"},
+    "location": {"city": "Troy", "region": "MI", "country": "us", "remote": False},
+    "postingUrl": "https://jobs.smartrecruiters.com/SrCo/744000111222333-hardware-engineering-intern",
+    "jobAd": {"sections": {
+        "companyDescription": {"title": "Company Description", "text": "<p>We build ECUs.</p>"},
+        "jobDescription": {"title": "Job Description",
+                           "text": "<p><strong>Overview</strong></p><p>Bring up&nbsp;CAN boards.</p>"},
+        "qualifications": {"title": "Qualifications", "text": "<ul><li>EE student</li><li>C</li></ul>"},
+        "additionalInformation": {"title": "Additional Information", "text": ""},
+    }},
+    "active": True,
+}
+SR_API = "https://api.smartrecruiters.com/v1/companies/SrCo/postings/744000111222333"
+
+
+@respx.mock
+@pytest.mark.parametrize("url", [
+    "https://jobs.smartrecruiters.com/SrCo/744000111222333",
+    "https://jobs.smartrecruiters.com/SrCo/744000111222333-hardware-engineering-intern?utm_source=Simplify",
+    "https://careers.smartrecruiters.com/SrCo/744000111222333",
+])
+def test_enrich_smartrecruiters(url):
+    route = respx.get(SR_API).mock(return_value=httpx.Response(200, json=SR_POSTING))
+    with make_client() as c:
+        desc = Enricher(c).description(P(url=url))
+    assert route.called
+    assert desc == ("Job Description\nOverview\nBring up CAN boards.\n"
+                    "Qualifications\nEE student\nC\nCompany Description\nWe build ECUs.")
+
+
+@respx.mock
+@pytest.mark.parametrize("resp", [
+    httpx.Response(404), httpx.Response(200, json={"id": "1"}), httpx.Response(200, json=[]),
+    httpx.Response(200, json={"jobAd": {"sections": {"jobDescription": {"text": 5}}}}),
+    httpx.Response(200, text="not json"),
+])
+def test_enrich_smartrecruiters_tolerates_bad_responses(resp):
+    respx.get(SR_API).mock(return_value=resp)
+    with make_client() as c:
+        assert Enricher(c).description(P(url="https://jobs.smartrecruiters.com/SrCo/744000111222333")) is None
 
 
 # --- prefilter --------------------------------------------------------------
