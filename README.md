@@ -55,6 +55,27 @@ off any public proxy.
 Questions can be added by hand in the workspace, or queued by Claude in Chrome during
 autofill pass 1 (below).
 
+## Settings, Run now and the schedule (no command line needed)
+
+- **Settings** edits `interests.yaml` (interests, deal-breakers, locations, seasons,
+  scoring cap, watchlist boards, sources) and `profile.yaml` (identity, address,
+  education, work authorization, logistics, links) with a form, plus a raw YAML editor
+  for everything else (EEO answers, short answers). Every save is validated exactly like
+  `internbot validate` (schema + the sensitive-data guard); an invalid file is never
+  written. Form saves keep the file's comments and layout, and the previous version is
+  kept as `<file>.yaml.bak`. On an empty data folder, **Create starter files** does what
+  `internbot init` does.
+- Saving preferences (or the profile) **re-applies the prefilter** to every unscored
+  posting right away (same as `run --refilter`, no Claude calls) and says how many were
+  queued or dropped. If a run is in progress, it happens as soon as that run ends.
+- **Status > Run now** starts a discovery run in the background (optional max postings
+  to score, or no scoring), shows its phase while it runs, and the last run's result
+  afterwards. Only one run at a time: the app, the schedule and `internbot run` share a
+  lock (`data/.run.lock`).
+- **Status > Schedule**: on/off, first run time and 1–4 runs a day (evenly spaced). Saved
+  in `data/schedule.json`, so it survives container updates and overrides
+  `INTERNBOT_RUN_AT`; the scheduler re-reads it every 30 seconds, no restart needed.
+
 ## Autofill (Claude Code + Chrome on the laptop)
 
 Answer Studio also serves the app's tools over MCP at `http://internships/mcp`. Claude
@@ -188,15 +209,17 @@ data/tracker.db         postings, scores, triage, applications, questions (SQLit
 ```
 internbot init                    # create data/ with example files (never overwrites)
 internbot validate                # check YAML + answers, list missing profile fields
-internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + daily run
+internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + scheduled runs
 internbot run [--no-score] [--max N] [--refilter] [--no-fetch]
 internbot inbox [--lane strong|stretch|skip] [-n 25]
 internbot status [-n 10]                         # runs, failing sources, backlog, deadlines
-internbot daemon [--at 07:00] [--run-now]        # daily run only, no web app
+internbot daemon [--at 07:00] [--run-now]        # scheduled runs only, no web app
 internbot mcp                                    # app tools over stdio (local dev)
 ```
 
-`--refilter` re-applies the prefilter to unscored postings after you edit `interests.yaml`.
+`--refilter` re-applies the prefilter to unscored postings after you edit `interests.yaml`
+by hand (saving from Settings does it for you). `serve` and `daemon` run on the schedule
+in `data/schedule.json` when it exists, else daily at `--at` / `INTERNBOT_RUN_AT`.
 
 ## Develop (laptop)
 
@@ -241,10 +264,13 @@ cd internbot
 cp .env.example .env                             # fill in CLAUDE_CODE_OAUTH_TOKEN, TS_AUTHKEY
 mkdir data && sudo chown -R 1000:1000 data       # the image runs as UID/GID 1000
 docker compose pull
-docker compose run --rm app internbot init       # then edit data/*.yaml
-docker compose run --rm app internbot validate
 docker compose up -d                             # or press Start in Dockge
 ```
+
+Then open `http://internships` > Settings > **Create starter files**, fill in your
+preferences and profile there, and press **Run now** on the Status page. (The command-line
+way still works: `docker compose run --rm app internbot init`, edit `data/*.yaml`,
+`internbot validate`.)
 
 Already running the stack from a local build? Pull the new `compose.yaml` (or paste it
 into the stack in Dockge: the `app` service now has `image:
@@ -256,7 +282,8 @@ the `image:` line for the commented `build:` block in `compose.yaml` and
 app's home directory and the Claude CLI in it belong to UID 1000.)
 
 The token comes from `claude setup-token` on your laptop. Open `http://internships` from
-any device on your tailnet. First results: `docker compose run --rm app internbot run --max 25`.
+any device on your tailnet. First results: Status > Run now with max 25 (or
+`docker compose run --rm app internbot run --max 25`).
 
 The app listens on port 80 inside the Tailscale sidecar's network namespace
 (`compose.yaml` sets `net.ipv4.ip_unprivileged_port_start=0` on the sidecar so the

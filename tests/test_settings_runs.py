@@ -340,3 +340,18 @@ def test_scheduler_picks_up_changes_without_restart(root, monkeypatch):
         task.cancel()
 
     asyncio.run(scenario())
+
+
+def test_unwritable_data_dir_is_reported(tmp_path):
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root can write anywhere")
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    with TestClient(create_app(ro)) as c:
+        ro.chmod(0o555)
+        try:
+            r = post(c, "/settings/init")
+            assert r.status_code == 200 and "must be owned by UID/GID 1000" in r.text
+        finally:
+            ro.chmod(0o755)

@@ -728,15 +728,18 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                       first: Annotated[str, Form()] = "", per_day: Annotated[str, Form()] = "1"):
         try:
             sched = jobs.make_schedule(bool(enabled), first, int(per_day or 1))
+            jobs.save_schedule(root, sched)
         except ValueError as e:
             return render(request, "_schedule.html", **schedule_ctx(error=str(e)))
-        jobs.save_schedule(root, sched)
+        except OSError as e:
+            return render(request, "_schedule.html", **schedule_ctx(
+                error=f"couldn't save to the data folder ({e.strerror})"))
         return render(request, "_schedule.html", **schedule_ctx(note="Saved."))
 
     # --- Settings: interests.yaml and profile.yaml ---------------------------------------
     def settings_ctx(**override) -> dict:
         ctx: dict = {"missing": settings.missing(root), "sections": settings.SECTIONS, "files": {},
-                     "note": None, "init_note": None}
+                     "note": None, "init_note": None, "init_error": None}
         for name in settings.MODELS:
             if name in ctx["missing"]:
                 continue
@@ -769,7 +772,12 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     @app.post("/settings/init")
     def settings_init(request: Request):
-        made = settings.init_data(root)
+        try:
+            made = settings.init_data(root)
+        except OSError as e:
+            return render(request, "_settings.html", **settings_ctx(
+                init_error=f"Couldn't write to the data folder ({e.strerror}). It must be "
+                           "owned by UID/GID 1000 on the server."))
         created = [n for n, c in made if c]
         note = (f"Created {' and '.join(created)} from the examples. Fill them in below."
                 if created else "Both files already exist; nothing was changed.")
@@ -790,7 +798,11 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             return render(request, "_settings.html", **settings_ctx(files={name: {
                 "vals": posted, "field_errors": fe, "form_general": general,
                 "form_open": True}}))
-        errors = settings.save_text(root, name, new_text) if new_text != text else []
+        try:
+            errors = settings.save_text(root, name, new_text) if new_text != text else []
+        except OSError as e:
+            errors = [("", f"couldn't write the file ({e.strerror}); the data folder must be "
+                           "owned by UID/GID 1000 on the server")]
         if errors:
             fe, general = settings.field_errors(name, errors)
             return render(request, "_settings.html", **settings_ctx(files={name: {
@@ -809,7 +821,11 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         if text == old:
             return render(request, "_settings.html", **settings_ctx(files={name: {
                 "raw_note": "No changes.", "raw_open": True}}))
-        errors = settings.save_text(root, name, text)
+        try:
+            errors = settings.save_text(root, name, text)
+        except OSError as e:
+            errors = [("", f"couldn't write the file ({e.strerror}); the data folder must be "
+                           "owned by UID/GID 1000 on the server")]
         if errors:
             return render(request, "_settings.html", **settings_ctx(files={name: {
                 "text": text, "raw_errors": [f"{p}: {m}" if p else m for p, m in errors],
