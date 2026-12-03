@@ -2,9 +2,11 @@
 {% set nav = 'inbox' %}
 {% block title %}Inbox · Answer Studio{% endblock %}
 {% block main %}
-<h1>Inbox</h1>
-<p class="muted">Strong ≥ {{ scoring.min_fit_score }}, Stretch ≥ {{ scoring.stretch_min }}.
-  Apply adds a posting to the tracker. Nothing is ever submitted from here.</p>
+<div class="page-head">
+  <h1>Inbox</h1>
+  <p class="muted">Strong ≥ {{ scoring.min_fit_score }}, Stretch ≥ {{ scoring.stretch_min }}.
+    Apply adds a posting to the tracker. Nothing is ever submitted from here.</p>
+</div>
 
 {% macro lane(title, rows, key) %}
 <section class="lane lane-{{ key }}">
@@ -16,6 +18,7 @@
 </section>
 {% endmacro %}
 
+<div hx-get="/due" hx-trigger="load" hx-swap="outerHTML"></div>
 <div class="lanes">
 {{ lane("Strong", lanes.strong, "strong") }}
 {{ lane("Stretch", lanes.stretch, "stretch") }}

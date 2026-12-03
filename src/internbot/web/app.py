@@ -5,6 +5,9 @@ Because there is no login, two request guards stand in for one:
 - Every state-changing request must carry the `HX-Request` header that htmx
   sends. A cross-site <form> can't set custom headers, so a job posting page
   open in another tab can't POST here (e.g. to approve text).
+  The one exception is /mcp (Claude Code's tools), which instead requires a JSON
+  body (a cross-site page can't send one without a CORS preflight) and rejects
+  any foreign Origin.
 
 Posting and question text is untrusted: Jinja autoescaping stays on, and links
 are only rendered for http(s) URLs.
@@ -21,17 +24,26 @@ import logging
 import os
 import random
 import sqlite3
+import threading
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse,
+                               Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import adapt, adapt_guard, db, workflow
-from ..config import ConfigError, load_interests
+from mcp.server.transport_security import TransportSecuritySettings
+
+from .. import (adapt, adapt_guard, db, families, helpers, reminders, research, talking_points,
+               tuning, workflow)
+from .. import status as status_mod
+from ..autofill.service import latest_resume
+from ..mcp_server import build_server
+from ..config import ConfigError, load_interests, load_profile
 from ..library import Library, LibraryError
 from ..schemas.answer import word_count
 from ..schemas.score import lane_for
@@ -42,6 +54,7 @@ log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 DEFAULT_ALLOWED_HOSTS = "internships,*.ts.net,localhost,127.0.0.1,100.*,testserver"
 LANE_LIMIT = 50
+MCP_PATH = "/mcp"
 
 
 def _host_allowed(host: str, patterns: list[str]) -> bool:
@@ -71,10 +84,18 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                os.environ.get("INTERNBOT_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS).split(",")
                if p.strip()]
 
+    mcp = build_server(root)
+    mcp_routes = mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True,
+        # Host/Origin are checked by our own guards middleware below.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    ).routes
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = asyncio.create_task(_scheduler(root, run_at)) if scheduler else None
-        yield
+        async with mcp.session_manager.run():
+            yield
         if task:
             task.cancel()
 
@@ -88,10 +109,23 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
     templates.env.globals["http_url"] = _http_url
     templates.env.globals["APP_STATUSES"] = workflow.APP_STATUSES
 
+    app.router.routes.extend(mcp_routes)
+
     @app.middleware("http")
     async def guards(request: Request, call_next):
         if not _host_allowed(request.headers.get("host", ""), allowed):
             return PlainTextResponse("host not allowed", status_code=400)
+        if request.url.path == MCP_PATH:
+            # The MCP endpoint takes JSON POSTs from Claude Code, not htmx. A web page
+            # can't send a cross-site application/json POST without a CORS preflight
+            # (which gets no CORS headers here), and browsers always send Origin.
+            origin = request.headers.get("origin")
+            if origin and not _host_allowed(urlsplit(origin).netloc, allowed):
+                return PlainTextResponse("origin not allowed", status_code=403)
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if request.method == "POST" and ctype != "application/json":
+                return PlainTextResponse("MCP requests must be application/json", status_code=415)
+            return await call_next(request)
         if request.method not in ("GET", "HEAD", "OPTIONS") \
                 and request.headers.get("hx-request") != "true":
             return PlainTextResponse("state changes must come from the app (HX-Request)",
@@ -100,7 +134,24 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     lib = Library(root / "answers")
 
+    def nav_counts() -> dict[str, int]:
+        """Little badges in the top bar: what's waiting on Colin."""
+        try:
+            c = db.connect(root / "tracker.db")
+        except sqlite3.Error:
+            return {}
+        try:
+            one = lambda q: c.execute(q).fetchone()[0]  # noqa: E731
+            return {"questions": one("SELECT COUNT(*) FROM questions WHERE status != 'approved'"),
+                    "emails": one("SELECT COUNT(*) FROM email_events WHERE status = 'open'"),
+                    "tuning": one("SELECT COUNT(*) FROM tuning_proposals WHERE status = 'open'"),
+                    "errors": one("SELECT COUNT(*) FROM fetch_state WHERE last_error IS NOT NULL")}
+        finally:
+            c.close()
+
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        if not name.startswith("_"):
+            ctx.setdefault("nav_counts", nav_counts())
         return templates.TemplateResponse(request, name, ctx)
 
     def interests_or_none():
@@ -241,7 +292,19 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             return render(request, "error.html", message=f"No application #{aid}")
         qids = [r["id"] for r in conn.execute(
             "SELECT id FROM questions WHERE application_id = ? ORDER BY id", (aid,))]
-        return render(request, "workspace.html", a=a,
+        run = conn.execute("SELECT * FROM fill_runs WHERE application_id = ? ORDER BY id DESC "
+                           "LIMIT 1", (aid,)).fetchone()
+        fill = None
+        if run is not None:
+            fields = json.loads(run["fields"])
+            fill = {"run": run, "count": len(fields),
+                    "flagged": [f for f in fields if f["action"] == "leave_blank"],
+                    "paused": [f for f in fields if f["action"] == "ask_colin"],
+                    "mismatched": [f for f in fields if f.get("check") == "mismatch"],
+                    "filled": sum(f["action"] in ("fill", "choose", "set_checkbox",
+                                                  "upload_resume", "paste_answer")
+                                  for f in fields)}
+        return render(request, "workspace.html", a=a, fill=fill,
                       questions=[question_ctx(conn, qid) for qid in qids])
 
     @app.post("/applications/{aid}/questions")
@@ -351,6 +414,37 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         workflow.delete_question(conn, qid)
         return HTMLResponse("")
 
+    # --- autofill (Phase 3) -----------------------------------------------------
+
+    @app.get("/resume/latest.pdf")
+    def resume_latest():
+        r = latest_resume(root)
+        if r is None:
+            return PlainTextResponse("no resume PDF in data/resume/", status_code=404)
+        return FileResponse(r.path, media_type="application/pdf", filename=r.filename,
+                            headers={"X-Resume-SHA256": r.sha256, "Cache-Control": "no-store"})
+
+    @app.get("/apply/{aid}")
+    def apply_page(request: Request, conn: Conn, aid: int):
+        """Fallback with no MCP: profile facts and approved answers on one plain page,
+        for Claude in Chrome's side panel to read while filling the application tab."""
+        a = conn.execute(
+            """SELECT a.*, p.company, p.title, p.url FROM applications a
+               JOIN postings p ON p.id = a.posting_id WHERE a.id = ?""", (aid,)).fetchone()
+        if a is None:
+            return render(request, "error.html", message=f"No application #{aid}")
+        try:
+            profile, perr = load_profile(root), None
+        except ConfigError as e:
+            profile, perr = None, str(e)
+        facts = _profile_rows(profile) if profile else []
+        questions = conn.execute("SELECT id, prompt, char_limit, status, approved_text "
+                                 "FROM questions WHERE application_id = ? ORDER BY id",
+                                 (aid,)).fetchall()
+        return render(request, "apply.html", a=a, facts=facts, profile_error=perr,
+                      missing=profile.missing_fields() if profile else [],
+                      questions=questions, resume=latest_resume(root))
+
     # --- answer library ---------------------------------------------------------
 
     def uses_by_answer(conn: sqlite3.Connection) -> dict[str, list[dict]]:
@@ -423,8 +517,244 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         return render(request, "answer_edit.html", a=a, error=error, saved=error is None,
                       form=form, uses=uses_by_answer(conn).get(answer_id, []))
 
+    # --- Phase 4: company research + talking points (research.py) ---------------
+    # Research runs in a background thread; the panel polls until it's done.
+    # Tests swap research_spawn for a synchronous call and research_runner for a fake.
+    app.state.research_runner = runner
+    app.state.research_spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
+
+    def app_posting(conn: sqlite3.Connection, aid: int) -> sqlite3.Row | None:
+        return conn.execute(
+            """SELECT a.id, p.company, p.title, p.description FROM applications a
+               JOIN postings p ON p.id = a.posting_id WHERE a.id = ?""", (aid,)).fetchone()
+
+    def research_ctx(conn: sqlite3.Connection, a: sqlite3.Row, *, view: str = "panel",
+                     error: str | None = None) -> dict:
+        interests, _ = interests_or_none()
+        view = "line" if view == "line" else "panel"
+        company = a["company"]
+        cur = research.latest(conn, company)
+        done = research.latest_done(conn, company)
+        points = []
+        for p in json.loads(done["points"]) if done else []:
+            url = _http_url(p.get("source_url"))
+            points.append({**p, "url": url, "host": urlsplit(url).hostname if url else None})
+        age = research.age_days(done) if done else None
+        return {
+            "aid": a["id"], "company": company, "view": view, "error": error,
+            "running": cur is not None and cur["status"] == "running",
+            "run_depth": cur["depth"] if cur is not None else None,
+            "failed": cur if cur is not None and cur["status"] == "failed" else None,
+            "done": done, "points": points, "age_days": age,
+            "stale": age is not None and age >= research.REUSE_DAYS,
+            "next_depth": research.next_depth(done["depth"]) if done else None,
+            "depth": research.default_depth(interests, company),
+        }
+
+    @app.get("/applications/{aid}/research")
+    def research_panel(request: Request, conn: Conn, aid: int, view: str = "panel"):
+        a = app_posting(conn, aid)
+        if a is None:
+            return PlainTextResponse(f"no application #{aid}", status_code=404)
+        return render(request, "_research.html", **research_ctx(conn, a, view=view))
+
+    @app.post("/applications/{aid}/research")
+    def research_start(request: Request, conn: Conn, aid: int,
+                       deeper: Annotated[str, Form()] = "", view: Annotated[str, Form()] = "panel"):
+        a = app_posting(conn, aid)
+        if a is None:
+            return PlainTextResponse(f"no application #{aid}", status_code=404)
+        interests, _ = interests_or_none()
+        try:
+            st = research.start(conn, a["company"], deeper=bool(deeper.strip()),
+                                interests=interests)
+        except research.ResearchError as e:
+            return render(request, "_research.html",
+                          **research_ctx(conn, a, view=view, error=str(e)))
+        if st.started:
+            # Only Colin's keywords that the posting mentions go to the run, never its text.
+            keywords = research.posting_keywords(a["title"], a["description"], interests)
+            model = interests.scoring.model if interests else None
+            title, rid, run = a["title"], st.row_id, app.state.research_runner
+
+            def job() -> None:
+                c = db.connect(root / "tracker.db", check_same_thread=False)
+                try:
+                    research.execute(c, rid, title, keywords, model=model, runner=run)
+                finally:
+                    c.close()
+            app.state.research_spawn(job)
+        resp = render(request, "_research.html", **research_ctx(conn, a, view=view))
+        resp.headers["HX-Trigger"] = "research-started"
+        return resp
+
+    @app.get("/questions/{qid}/talking-points")
+    def question_talking_points(request: Request, conn: Conn, qid: int):
+        try:
+            q = workflow.get_question(conn, qid)
+        except workflow.WorkflowError as e:
+            return PlainTextResponse(str(e), status_code=404)
+        a = app_posting(conn, q["application_id"])
+        answers, _ = lib.load()
+        return render(request, "_talking_points.html", q=q,
+                      parts=talking_points.prompt_parts(q["prompt"]),
+                      own=talking_points.own_material(root, q["prompt"], answers),
+                      **research_ctx(conn, a))
+
+    # --- Phase 4: email -> status suggestions (emails.py) -----------------------
+    # The Tracker includes _email_suggestions.html, which loads itself from
+    # /emails/panel. Apply/Dismiss re-render the panel and swap #board out of band.
+
+    from .. import emails
+
+    def email_panel(request: Request, conn: sqlite3.Connection, *, error: str | None = None,
+                    notice: str | None = None, board: bool = False) -> HTMLResponse:
+        apps = conn.execute(
+            """SELECT a.id, a.status, p.company, p.title FROM applications a
+               JOIN postings p ON p.id = a.posting_id
+               ORDER BY p.company COLLATE NOCASE, p.title, a.id""").fetchall()
+        resp = render(request, "_email_suggestions.html", email_loaded=True,
+                      email_events=emails.open_events(conn), email_apps=apps,
+                      email_error=error, email_notice=notice,
+                      status_labels=dict(workflow.APP_STATUSES))
+        if board:
+            html_ = templates.get_template("_board.html").render(request=request,
+                                                                **board_ctx(conn))
+            html_ = html_.replace('<div id="board"', '<div id="board" hx-swap-oob="true"', 1)
+            resp = HTMLResponse(resp.body.decode() + html_)
+        return resp
+
+    @app.get("/emails/panel")
+    def email_panel_get(request: Request, conn: Conn):
+        return email_panel(request, conn)
+
+    @app.post("/emails/paste")
+    def email_paste(request: Request, conn: Conn, sender: Annotated[str, Form()] = "",
+                    subject: Annotated[str, Form()] = "", body: Annotated[str, Form()] = ""):
+        try:
+            e, new = emails.report(conn, sender, subject, body,
+                                   received_at=None, message_id=None)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn, notice=None if new else "Already added.")
+
+    @app.post("/emails/{eid}/application")
+    def email_application(request: Request, conn: Conn, eid: int,
+                          application_id: Annotated[str, Form()] = ""):
+        aid = int(application_id) if application_id.strip().isdigit() else None
+        try:
+            emails.set_application(conn, eid, aid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn)
+
+    @app.post("/emails/{eid}/apply")
+    def email_apply(request: Request, conn: Conn, eid: int):
+        try:
+            emails.apply(conn, eid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn, board=True)
+
+    @app.post("/emails/{eid}/dismiss")
+    def email_dismiss(request: Request, conn: Conn, eid: int):
+        try:
+            emails.dismiss(conn, eid)
+        except emails.EmailError as err:
+            return email_panel(request, conn, error=str(err))
+        return email_panel(request, conn)
+
+    # --- Phase 4: run history, deadlines, tuning, question families -------------
+    def model_or_none() -> str | None:
+        interests, _ = interests_or_none()
+        return interests.scoring.model if interests else None
+
+    @app.get("/status")
+    def status_page(request: Request, conn: Conn):
+        return render(request, "status.html", s=status_mod.gather(conn, runs=20),
+                      ntfy=bool(os.environ.get("INTERNBOT_NTFY_URL", "").strip()))
+
+    @app.get("/due")
+    def due_strip(request: Request, conn: Conn):
+        return render(request, "_due.html", due=reminders.due_soon(conn))
+
+    def tuning_ctx(conn: sqlite3.Connection, **kw) -> dict:
+        rows = conn.execute("SELECT * FROM tuning_proposals WHERE path != '' "
+                            "ORDER BY status = 'open' DESC, id DESC LIMIT 60").fetchall()
+        props = []
+        for r in rows:
+            ev = json.loads(r["evidence"] or "[]")
+            postings = conn.execute(
+                f"SELECT id, company, title FROM postings WHERE id IN ({','.join('?' * len(ev))})",
+                ev).fetchall() if ev else []
+            props.append({"r": r, "postings": postings})
+        last = conn.execute("SELECT MAX(batch) FROM tuning_proposals").fetchone()[0]
+        return {"props": props, "reasons": tuning.reason_counts(conn), "last": last,
+                "skips": len(tuning.skipped(conn)), "min_skips": tuning.MIN_SKIPS,
+                "paths": tuning.FIXED_PATHS, **kw}
+
+    @app.get("/tuning")
+    def tuning_page(request: Request, conn: Conn):
+        return render(request, "tuning.html", **tuning_ctx(conn))
+
+    @app.post("/tuning/propose")
+    def tuning_propose(request: Request, conn: Conn):
+        res = tuning.propose(conn, root, runner=app.state.runner)
+        return render(request, "_tuning.html", **tuning_ctx(
+            conn, note=None if res.error else res.summary(), error=res.error))
+
+    @app.post("/tuning/{pid}/{decision}")
+    def tuning_decide(request: Request, conn: Conn, pid: int, decision: str):
+        note = error = None
+        try:
+            if decision == "accept":
+                note = tuning.accept(conn, root, pid)
+            elif decision == "reject":
+                tuning.reject(conn, pid)
+            else:
+                error = "unknown decision"
+        except tuning.TuningError as e:
+            error = str(e)
+        return render(request, "_tuning.html", **tuning_ctx(conn, note=note, error=error))
+
+    @app.get("/questions")
+    def questions_page(request: Request, conn: Conn):
+        return render(request, "questions.html", families=families.group(conn))
+
+    @app.post("/questions/{qid}/helpers")
+    def question_helpers(request: Request, conn: Conn, qid: int,
+                         refresh: Annotated[str, Form()] = ""):
+        q = workflow.get_question(conn, qid)
+        qs, err = helpers.get_or_make(conn, qid, q["prompt"], q["char_limit"],
+                                      helpers.project_names(root), model=model_or_none(),
+                                      runner=app.state.runner, refresh=bool(refresh))
+        return render(request, "_helpers.html", q=q, helper_qs=qs, error=err)
+
+    @app.post("/questions/{qid}/typos")
+    def question_typos(request: Request, conn: Conn, qid: int, text: Annotated[str, Form()] = ""):
+        found, err = helpers.typos(text, model=model_or_none(), runner=app.state.runner)
+        return render(request, "_typos.html", typos=found, error=err, checked=bool(text.strip()))
+
     templates.env.globals["word_count"] = word_count
     return app
+
+
+def _profile_rows(profile) -> list[tuple[str, str, str]]:
+    """(section, field path, value) for every set profile field, in file order."""
+    rows: list[tuple[str, str, str]] = []
+
+    def walk(obj, prefix: str, section: str) -> None:
+        data = obj.model_dump(mode="json") if hasattr(obj, "model_dump") else obj
+        for k, v in data.items():
+            path = f"{prefix}{k}"
+            if isinstance(v, dict):
+                walk(v, path + ".", section or k)
+            elif v is not None and k != "version":
+                shown = "Yes" if v is True else "No" if v is False else str(v)
+                rows.append((section or k, path, shown))
+
+    walk(profile, "", "")
+    return rows
 
 
 def _tags(s: str) -> list[str]:

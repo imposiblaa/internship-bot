@@ -26,6 +26,19 @@
     </form>
     <span class="saved"></span>
   </div>
+  <div class="company-research"><strong>Company research</strong>
+    <div hx-get="/applications/{{ a.id }}/research?view=line" hx-trigger="load" hx-swap="outerHTML"><span class="muted">loading…</span></div>
+  </div>
+  <p class="meta"><a href="/apply/{{ a.id }}">Fill sheet</a> (profile + approved answers on one page, for Claude in Chrome)</p>
+  {% if fill %}
+  <details class="card fill-run" {% if fill.flagged or fill.paused or fill.mismatched %}open{% endif %}>
+    <summary>Last autofill: pass {{ fill.run.pass }}, {{ fill.run.created_at[:16]|replace("T", " ") }} UTC ·
+      {{ fill.filled }} of {{ fill.count }} fields filled{% if fill.flagged %} · <span class="warn">{{ fill.flagged|length }} flagged</span>{% endif %}{% if fill.paused %} · <span class="warn">{{ fill.paused|length }} need you</span>{% endif %}{% if fill.mismatched %} · <span class="err">{{ fill.mismatched|length }} mismatched</span>{% endif %}</summary>
+    {% if fill.paused %}<h3>Needs you (Claude stopped)</h3><ul>{% for f in fill.paused %}<li><strong>{{ f.label or f.id }}</strong>: {{ f.note }}</li>{% endfor %}</ul>{% endif %}
+    {% if fill.flagged %}<h3>Left blank</h3><ul>{% for f in fill.flagged %}<li><strong>{{ f.label or f.id }}</strong>: {{ f.note }}</li>{% endfor %}</ul>{% endif %}
+    {% if fill.mismatched %}<h3>Doesn't match the profile/answers</h3><ul>{% for f in fill.mismatched %}<li><strong>{{ f.label or f.id }}</strong> ({{ f.source or f.action }})</li>{% endfor %}</ul>{% endif %}
+  </details>
+  {% endif %}
   {% if a.description %}
   <details class="description">
     <summary>Posting text <span class="muted">(untrusted, shown as plain text)</span></summary>

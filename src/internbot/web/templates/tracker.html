@@ -2,7 +2,12 @@
 {% set nav = 'tracker' %}
 {% block title %}Tracker · Answer Studio{% endblock %}
 {% block main %}
-<h1>Tracker</h1>
-<p class="muted">You click Submit on the real site yourself, then move the card to Submitted.</p>
+<div class="page-head">
+  <h1>Tracker</h1>
+  <p class="muted">You click Submit on the real site yourself, then move the card to Submitted.</p>
+</div>
+<div hx-get="/due" hx-trigger="load" hx-swap="outerHTML"></div>
+{# Phase 4 email suggestions: #}
+{% include "_email_suggestions.html" %}
 {% include "_board.html" %}
 {% endblock %}

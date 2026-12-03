@@ -1,0 +1,11 @@
+{% if due %}
+<ul class="due-list">
+  {% for d in due %}
+  <li class="{% if d.days_left < 0 %}overdue{% elif d.days_left <= 1 %}urgent{% endif %}">
+    <span class="when">{{ d.when }}</span>
+    <a href="/applications/{{ d.app_id }}">{{ d.company }} · {{ d.title }}</a>
+    <span class="meta">{{ d.deadline }}{% if d.questions %} · {{ d.approved }}/{{ d.questions }} answers{% endif %}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p class="muted">Nothing due in the next week.</p>{% endif %}

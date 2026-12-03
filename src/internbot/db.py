@@ -115,6 +115,106 @@ MIGRATIONS = [
     );
     CREATE INDEX answer_uses_q ON answer_uses (question_id);
     """,
+    # 3: autofill (Phase 3). One row per fill_plan call: what was filled, flagged, paused.
+    # Holds field labels and actions only, never the typed values.
+    """
+    CREATE TABLE fill_runs (
+        id INTEGER PRIMARY KEY,
+        application_id INTEGER NOT NULL REFERENCES applications (id) ON DELETE CASCADE,
+        pass INTEGER NOT NULL CHECK (pass IN (1, 2)),
+        page_url TEXT,
+        fields TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX fill_runs_app ON fill_runs (application_id, id);
+    """,
+    # 4: Phase 4 (automation). Run history, interests.yaml tuning proposals, email ->
+    # status suggestions, company research (talking points), "nothing fits" helper
+    # questions, reminders already sent, and re-scoring once a description shows up.
+    """
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        fetched TEXT NOT NULL DEFAULT '{}',
+        new INTEGER NOT NULL DEFAULT 0,
+        deactivated INTEGER NOT NULL DEFAULT 0,
+        filtered INTEGER NOT NULL DEFAULT 0,
+        duplicates INTEGER NOT NULL DEFAULT 0,
+        queued INTEGER NOT NULL DEFAULT 0,
+        scored INTEGER NOT NULL DEFAULT 0,
+        score_failures INTEGER NOT NULL DEFAULT 0,
+        rescored INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        backlog INTEGER,
+        error TEXT
+    );
+
+    -- Claude proposes; Colin accepts (the change is written to interests.yaml) or rejects.
+    CREATE TABLE tuning_proposals (
+        id INTEGER PRIMARY KEY,
+        batch TEXT NOT NULL,
+        op TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+        path TEXT NOT NULL,
+        value TEXT NOT NULL,
+        why TEXT NOT NULL,
+        evidence TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'accepted', 'rejected', 'stale')),
+        cost_usd REAL,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+    );
+
+    -- Confirmation / rejection / interview emails, classified in code. Colin applies or
+    -- dismisses each suggested status change. Email text is untrusted.
+    CREATE TABLE email_events (
+        id INTEGER PRIMARY KEY,
+        message_id TEXT UNIQUE,
+        received_at TEXT,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        snippet TEXT,
+        kind TEXT NOT NULL CHECK (kind IN
+            ('confirmation', 'rejection', 'interview', 'assessment', 'offer', 'other')),
+        application_id INTEGER REFERENCES applications (id) ON DELETE SET NULL,
+        suggested_status TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'applied', 'dismissed')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+    );
+    CREATE INDEX email_events_status ON email_events (status, id);
+
+    -- One web research run per company (talking points), reused for 30 days.
+    CREATE TABLE company_research (
+        id INTEGER PRIMARY KEY,
+        company_key TEXT NOT NULL,
+        company TEXT NOT NULL,
+        depth TEXT NOT NULL CHECK (depth IN ('light', 'standard', 'deep')),
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'failed')),
+        points TEXT NOT NULL DEFAULT '[]',
+        error TEXT,
+        cost_usd REAL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX company_research_key ON company_research (company_key, id);
+
+    -- "Nothing fits" helpers: up to 3 short questions to help Colin think, and typo flags.
+    CREATE TABLE question_helpers (
+        question_id INTEGER PRIMARY KEY REFERENCES questions (id) ON DELETE CASCADE,
+        prompts TEXT NOT NULL DEFAULT '[]',
+        cost_usd REAL,
+        created_at TEXT NOT NULL
+    );
+
+    -- Reminders already sent (deadline pushes), so each goes out once.
+    CREATE TABLE reminders_sent (
+        key TEXT PRIMARY KEY,
+        sent_at TEXT NOT NULL
+    );
+
+    ALTER TABLE scores ADD COLUMN with_description INTEGER;
+    """,
 ]
 
 
@@ -239,10 +339,12 @@ def save_score(conn: sqlite3.Connection, posting_id: int, s: PostingScore,
     with conn:
         conn.execute(
             """INSERT OR REPLACE INTO scores (posting_id, score, matched_interests,
-               eligibility_flags, reason, model, cost_usd, scored_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+               eligibility_flags, reason, model, cost_usd, scored_at, with_description)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                       (SELECT description IS NOT NULL AND description != ''
+                        FROM postings WHERE id = ?))""",
             (posting_id, s.score, json.dumps(s.matched_interests), json.dumps(s.eligibility_flags),
-             s.reason, model, cost_usd, now()),
+             s.reason, model, cost_usd, now(), posting_id),
         )
         conn.execute(
             "UPDATE postings SET stage = 'scored', score_attempts = score_attempts + 1 WHERE id = ?",
@@ -268,3 +370,24 @@ def row_to_posting(r: sqlite3.Row) -> Posting:
         sponsorship=r["sponsorship"], category=r["category"], description=r["description"],
         posted_at=r["posted_at"],
     )
+
+
+# --- run history (migration #4) --------------------------------------------------
+
+def start_run(conn: sqlite3.Connection) -> int:
+    with conn:
+        return conn.execute("INSERT INTO runs (started_at) VALUES (?)", (now(),)).lastrowid
+
+
+def finish_run(conn: sqlite3.Connection, run_id: int, report, error: str | None = None) -> None:
+    """Store a pipeline.RunReport (duck-typed to avoid an import cycle)."""
+    with conn:
+        conn.execute(
+            """UPDATE runs SET finished_at = ?, fetched = ?, new = ?, deactivated = ?,
+               filtered = ?, duplicates = ?, queued = ?, scored = ?, score_failures = ?,
+               rescored = ?, cost_usd = ?, backlog = ?, error = ? WHERE id = ?""",
+            (now(), json.dumps(report.fetched), report.new, report.deactivated, report.filtered,
+             report.duplicates, report.queued, report.scored, report.score_failures,
+             report.rescored, report.cost_usd, report.backlog,
+             error[:500] if error else None, run_id),
+        )
