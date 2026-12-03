@@ -735,7 +735,7 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
 
     # --- Settings: interests.yaml and profile.yaml ---------------------------------------
     def settings_ctx(**override) -> dict:
-        ctx: dict = {"missing": settings.missing(root), "fields": settings.FIELDS, "files": {},
+        ctx: dict = {"missing": settings.missing(root), "sections": settings.SECTIONS, "files": {},
                      "note": None, "init_note": None}
         for name in settings.MODELS:
             if name in ctx["missing"]:
@@ -743,7 +743,7 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             text = settings.read_text(root, name)
             errors = settings.validate_text(name, text)
             ctx["files"][name] = {
-                "text": text, "values": settings.form_values(name, text),
+                "text": text, "vals": settings.form_values(name, text),
                 "file_errors": [f"{p}: {m}" if p else m for p, m in errors],
                 "field_errors": {}, "form_general": [], "raw_errors": [], "note": None,
                 "missing_fields": settings.missing_profile_fields(text)
@@ -788,13 +788,13 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             general = [v for k, v in e.errors.items() if not k]
             fe = {k: v for k, v in e.errors.items() if k}
             return render(request, "_settings.html", **settings_ctx(files={name: {
-                "values": posted, "field_errors": fe, "form_general": general,
+                "vals": posted, "field_errors": fe, "form_general": general,
                 "form_open": True}}))
         errors = settings.save_text(root, name, new_text) if new_text != text else []
         if errors:
             fe, general = settings.field_errors(name, errors)
             return render(request, "_settings.html", **settings_ctx(files={name: {
-                "values": posted, "field_errors": fe, "form_general": general,
+                "vals": posted, "field_errors": fe, "form_general": general,
                 "form_open": True}}))
         note = after_save(name) if new_text != text else "No changes."
         return render(request, "_settings.html",
@@ -930,4 +930,4 @@ async def _scheduler(root: Path, default_at: str, manager: jobs.RunManager) -> N
                      target.isoformat(timespec="minutes") if target else "schedule off")
             continue
         wait = (target - now).total_seconds() if target else SCHEDULER_TICK
-        await asyncio.sleep(max(0.5, min(wait, SCHEDULER_TICK)))
+        await asyncio.sleep(max(min(0.5, SCHEDULER_TICK), min(wait, SCHEDULER_TICK)))

@@ -22,15 +22,15 @@
   <p class="meta">{{ f.missing_fields|length }} field{{ 's' if f.missing_fields|length != 1 }} not set; they're left blank on forms and flagged, never guessed.</p>
   {% endif %}
 
-  {% if f.values is not none and not f.file_errors %}
+  {% if f.vals is not none and not f.file_errors %}
   <form hx-post="/settings/{{ name }}/form" hx-target="#settings" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="settings-form">
     {% if f.form_general %}<div class="err" role="alert"><strong>Not saved:</strong><ul>{% for e in f.form_general %}<li class="pre">{{ e }}</li>{% endfor %}</ul></div>{% endif %}
     {% if f.field_errors %}<p class="err" role="alert"><strong>Not saved.</strong> Fix the fields marked below.</p>{% endif %}
-    {% for section, group in fields[name]|groupby('section', sort=False) %}
+    {% for section, group in sections[name] %}
     <fieldset>
       <legend>{{ section }}</legend>
       <div class="fields">
-      {% for fd in group %}{% set v = f.values.get(fd.path) %}{% set err = f.field_errors.get(fd.path) %}
+      {% for fd in group %}{% set v = f.vals.get(fd.path) %}{% set err = f.field_errors.get(fd.path) %}
       {% set fid = name ~ '-' ~ fd.path|replace('.', '-') %}
       <div class="field{% if fd.kind in ('groups', 'watchlist') %} wide{% endif %}{% if err %} has-err{% endif %}">
         {% if fd.kind == 'bool' %}

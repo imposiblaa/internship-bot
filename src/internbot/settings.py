@@ -24,6 +24,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
 from .schemas import Interests, Profile
 
@@ -118,6 +119,18 @@ PROFILE_FIELDS: list[Field] = [
 ]
 
 FIELDS = {"interests": INTERESTS_FIELDS, "profile": PROFILE_FIELDS}
+
+
+def _sections(fields: list[Field]) -> list[tuple[str, list[Field]]]:
+    out: list[tuple[str, list[Field]]] = []
+    for f in fields:
+        if not out or out[-1][0] != f.section:
+            out.append((f.section, []))
+        out[-1][1].append(f)
+    return out
+
+
+SECTIONS = {name: _sections(fs) for name, fs in FIELDS.items()}
 ATS = ("greenhouse", "lever", "ashby")
 
 
@@ -269,8 +282,18 @@ def posted_values(name: str, form: Any) -> dict[str, Any]:
     return out
 
 
+def _q(s: str) -> str:
+    """Quote a string the app's YAML 1.1 reader (PyYAML) would read as something else
+    (yes/no/on/off, numbers, dates, null...). ruamel writes YAML 1.2 and wouldn't."""
+    try:
+        plain = yaml.safe_load(s) == s and "#" not in s and not s.startswith(("'", '"'))
+    except yaml.YAMLError:
+        plain = False
+    return s if plain else SingleQuotedScalarString(s)
+
+
 def _split(s: str) -> list[str]:
-    return [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()]
+    return [_q(x.strip()) for x in s.replace("\n", ",").split(",") if x.strip()]
 
 
 def _parse(f: Field, raw: Any) -> Any:
@@ -309,7 +332,7 @@ def _parse(f: Field, raw: Any) -> Any:
                 gname, sep, kws = line.partition(":")
                 if not sep or not gname.strip():
                     raise ValueError(f"line {n}: write it as name: keyword, keyword")
-                groups.append((gname.strip(), _split(kws)))
+                groups.append((_q(gname.strip()), _split(kws)))
             return groups
         case "seasons":
             out = []
@@ -329,10 +352,12 @@ def _parse(f: Field, raw: Any) -> Any:
                     raise ValueError(f"line {n}: write it as Company | greenhouse | slug")
                 if parts[1].lower() not in ATS:
                     raise ValueError(f"line {n}: the board must be greenhouse, lever or ashby")
-                out.append((parts[0], parts[1].lower(), parts[2]))
+                out.append((_q(parts[0]), parts[1].lower(), _q(parts[2])))
             return out
-        case _:  # str, date
+        case "date":
             return s or None
+        case _:  # str
+            return _q(s) if s else None
 
 
 def _flow_seq(items) -> CommentedSeq:
@@ -352,6 +377,8 @@ def _set_list(parent: CommentedMap, key: str, items: list) -> None:
     if isinstance(cur, CommentedSeq):
         if list(cur) == items:
             return
+        if not len(cur):
+            cur.fa.set_flow_style()   # `key: []` isn't marked flow; keep it inline
         cur[:] = items      # in place: keeps flow style and the key's comments
     else:
         parent[key] = _flow_seq(items)
