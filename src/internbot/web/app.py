@@ -39,8 +39,8 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import (adapt, adapt_guard, db, families, helpers, jobs, pipeline, reminders, research,
-               settings, talking_points, tuning, workflow)
+from .. import (adapt, adapt_guard, db, families, helpers, jobs, locations, pipeline, reminders,
+               research, settings, talking_points, tuning, workflow)
 from .. import status as status_mod
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
@@ -226,12 +226,17 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         return RedirectResponse("/inbox")
 
     @app.get("/inbox")
-    def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT):
+    def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT, place: str = ""):
         interests, err = interests_or_none()
         if interests is None:
             return render(request, "error.html", message=err,
                           setup=bool(settings.missing(root)))
         sc = interests.scoring
+        loc = interests.locations
+        preferred_only = place == "preferred"
+
+        def is_preferred(r) -> bool:
+            return locations.matches(json.loads(r["locations"]), loc.preferred, loc.allow_remote)
         rows = conn.execute(
             """SELECT p.*, s.score, s.matched_interests, s.eligibility_flags, s.reason,
                       t.decision
@@ -241,7 +246,14 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                ORDER BY s.score DESC, p.posted_at DESC, p.id""").fetchall()
         lanes = {"strong": [], "stretch": [], "later": []}
         near = []
+        preferred_ids: set[int] = set()
+        hidden = 0
         for r in rows:
+            if is_preferred(r):
+                preferred_ids.add(r["id"])
+            elif preferred_only:
+                hidden += 1
+                continue
             if r["decision"] == "later":
                 lanes["later"].append(r)
                 continue
@@ -255,8 +267,13 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         y, w, _ = date.today().isocalendar()
         k = min(sc.near_miss_samples_per_week, len(near))
         near_sample = random.Random(f"{y}-W{w}").sample(near, k) if k else []
+        h = current_hash()
         return render(request, "inbox.html", lanes=lanes, near=near_sample, limit=limit,
-                      counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc)
+                      counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc,
+                      place="preferred" if preferred_only else "", hidden=hidden,
+                      preferred_ids=preferred_ids, preferred=loc.preferred,
+                      allow_remote=loc.allow_remote,
+                      stale=pipeline.rescore_candidates(conn, stale_hash=h) if h else 0)
 
     @app.post("/postings/{pid}/triage")
     def do_triage(request: Request, conn: Conn, pid: int,

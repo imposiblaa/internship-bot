@@ -243,3 +243,10 @@ details.raw form { margin-top: .5rem; }
 .running { display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
 pre.run-lines { font: .8rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--soft);
   padding: .5rem .7rem; border-radius: 8px; margin: .3rem 0; max-height: 14rem; overflow: auto; }
+
+/* --- inbox location filter, stale-score hint ---------------------------------------- */
+.view-filter { margin: 0 0 1rem; }
+.view-filter .chip { font-size: .85rem; padding: .2rem .75rem; }
+.view-filter .chip.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); font-weight: 600; }
+.chip.pref { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.banner-warn { border-left: 4px solid var(--warn); }

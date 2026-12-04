@@ -7,6 +7,16 @@
   <p class="muted">Strong ≥ {{ scoring.min_fit_score }}, Stretch ≥ {{ scoring.stretch_min }}.
     Apply adds a posting to the tracker. Nothing is ever submitted from here.</p>
 </div>
+{% if stale %}
+<p class="card banner-warn" role="status">Your profile or preferences changed since <strong>{{ stale }}</strong> of these postings were scored, so their fit and flags may be out of date.
+  <a href="/settings#rescore">Re-score them</a></p>
+{% endif %}
+<div class="row view-filter" role="group" aria-label="Location filter">
+  <a class="chip{% if not place %} on{% endif %}" href="/inbox"{% if not place %} aria-current="true"{% endif %}>All locations</a>
+  <a class="chip{% if place %} on{% endif %}" href="/inbox?place=preferred"{% if place %} aria-current="true"{% endif %}>In my preferred locations</a>
+  <span class="meta">{% if preferred %}{{ preferred|join(', ') }}{% if allow_remote %} + remote{% endif %}{% else %}No preferred locations set{% if allow_remote %}; remote only{% endif %}. <a href="/settings#interests">Set them</a>{% endif %}
+    {% if place and hidden %}· {{ hidden }} posting{{ 's' if hidden != 1 }} elsewhere hidden{% endif %}</span>
+</div>
 
 {% macro lane(title, rows, key) %}
 <section class="lane lane-{{ key }}">
@@ -14,7 +24,7 @@
   {% for r in rows[:limit] %}{% include "_posting_card.html" %}{% else %}
   <p class="muted">Nothing here.</p>
   {% endfor %}
-  {% if rows|length > limit %}<p><a href="?limit={{ limit + 50 }}">Show more</a></p>{% endif %}
+  {% if rows|length > limit %}<p><a href="?limit={{ limit + 50 }}{% if place %}&place={{ place }}{% endif %}">Show more</a></p>{% endif %}
 </section>
 {% endmacro %}
 

@@ -7,7 +7,7 @@
         {% if u %}<a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
       </div>
       <div class="company">{{ r.company }}</div>
-      <div class="meta">{{ (r.locations|fromjson)|join(", ") or "location unknown" }}
+      <div class="meta">{% if preferred_ids is defined and r.id in preferred_ids %}<span class="chip pref" title="matches your preferred locations">preferred location</span> {% endif %}{{ (r.locations|fromjson)|join(", ") or "location unknown" }}
         {% if r.posted_at %}· posted {{ r.posted_at[:10] }}{% endif %}</div>
     </div>
   </div>
