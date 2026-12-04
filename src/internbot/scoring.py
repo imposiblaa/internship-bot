@@ -10,6 +10,7 @@ Safety properties (posting text is untrusted):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -77,6 +78,14 @@ def student_context(interests: Interests, profile: Profile) -> dict:
             "expected_graduation": e.expected_graduation,
         },
     }
+
+
+def context_hash(interests: Interests, profile: Profile) -> str:
+    """Fingerprint of everything about the student that goes into a scoring prompt
+    (plus the model). A score made under another hash may be stale."""
+    ctx = {"student": student_context(interests, profile), "names": interests.interest_names(),
+           "model": interests.scoring.model}
+    return hashlib.sha256(json.dumps(ctx, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def build_prompt(p: Posting, interests: Interests, profile: Profile) -> str:

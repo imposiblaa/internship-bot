@@ -18,7 +18,7 @@ from .models import Posting
 from .prefilter import check, priority
 from .schemas.interests import Interests
 from .schemas.profile import Profile
-from .scoring import Runner, ScoreOutcome, _run, score_posting
+from .scoring import Runner, ScoreOutcome, _run, context_hash, score_posting
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ class RunReport:
     scored: int = 0
     score_failures: int = 0
     rescored: int = 0
+    requeued_all: int = 0
     cost_usd: float = 0.0
     backlog: int = 0
 
@@ -50,6 +51,8 @@ class RunReport:
                    f"{self.filtered} + {self.duplicates} duplicates, queued {self.queued}")
         out.append(f"scored {self.scored} (failed {self.score_failures}), "
                    f"cost ${self.cost_usd:.3f}, still queued {self.backlog}")
+        if self.requeued_all:
+            out.append(f"re-score all: queued {self.requeued_all} scored postings again")
         if self.rescored:
             out.append(f"re-queued {self.rescored} title-only scores now that a description exists")
         return out
@@ -126,6 +129,36 @@ def reset_for_refilter(conn: sqlite3.Connection) -> int:
         ).rowcount
 
 
+# Scored postings he's done with: applied to (an application exists) or skipped.
+_DONE_WITH = """id NOT IN (SELECT posting_id FROM applications)
+                 AND id NOT IN (SELECT posting_id FROM triage WHERE decision IN ('apply', 'skip'))"""
+
+
+def rescore_candidates(conn: sqlite3.Connection, *, stale_hash: str | None = None) -> int:
+    """How many postings "Re-score all" would queue. With stale_hash: only those whose
+    score was made under a different student context (unknown/old scores don't count)."""
+    q = f"SELECT COUNT(*) FROM postings WHERE stage = 'scored' AND active = 1 AND {_DONE_WITH}"
+    args: tuple = ()
+    if stale_hash is not None:
+        q += (" AND id IN (SELECT posting_id FROM scores WHERE context_hash IS NOT NULL"
+              " AND context_hash != ?)")
+        args = (stale_hash,)
+    return conn.execute(q, args).fetchone()[0]
+
+
+def queue_rescore(conn: sqlite3.Connection) -> int:
+    """Re-score all: put every active scored posting back in the queue, except ones he
+    applied to or skipped. The old score stays visible until the new one replaces it.
+    Highest current scores go first, ahead of new postings; failures get a fresh budget."""
+    with conn:
+        return conn.execute(
+            f"""UPDATE postings SET stage = 'queued', score_attempts = 0,
+                   priority = 1000 + COALESCE(
+                       (SELECT score FROM scores WHERE posting_id = postings.id), 0)
+               WHERE stage = 'scored' AND active = 1 AND {_DONE_WITH}"""
+        ).rowcount
+
+
 def requeue_with_description(conn: sqlite3.Connection) -> int:
     """Postings scored from the title alone get ONE re-score once a description shows up
     (scores.with_description = 0 -> rescoring sets it to 1, so it can't loop). Scores from
@@ -160,6 +193,7 @@ def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profil
 
     # Claude calls run in parallel; all DB writes stay on this thread.
     progress(f"scoring 0/{len(batch)}")
+    ctx = context_hash(interests, profile)
     with ThreadPoolExecutor(max_workers=interests.scoring.concurrency) as pool:
         futures = {pool.submit(score_posting, p, interests, profile, runner): pid
                    for pid, p in batch}
@@ -169,7 +203,7 @@ def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profil
             report.cost_usd += outcome.cost_usd or 0.0
             if outcome.score is not None:
                 db.save_score(conn, pid, outcome.score, model=interests.scoring.model,
-                              cost_usd=outcome.cost_usd)
+                              cost_usd=outcome.cost_usd, context_hash=ctx)
                 report.scored += 1
             else:
                 log.warning("scoring posting #%d failed: %s", pid, outcome.error)
@@ -180,6 +214,7 @@ def score_queued(conn: sqlite3.Connection, interests: Interests, profile: Profil
 
 def run(conn: sqlite3.Connection, interests: Interests, profile: Profile, *,
         fetch: bool = True, score: bool = True, limit: int | None = None, refilter: bool = False,
+        rescore: bool = False,
         client: httpx.Client | None = None, runner: Runner = _run,
         progress: Progress = _quiet) -> RunReport:
     report = RunReport()
@@ -194,6 +229,8 @@ def run(conn: sqlite3.Connection, interests: Interests, profile: Profile, *,
         if refilter:
             log.info("refilter: %d postings reset", reset_for_refilter(conn))
         prefilter_new(conn, interests, profile, report)
+        if rescore:
+            report.requeued_all = queue_rescore(conn)
         report.rescored = requeue_with_description(conn)
         if score:
             score_queued(conn, interests, profile, report, client=client, runner=runner,
