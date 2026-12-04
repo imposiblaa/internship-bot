@@ -272,7 +272,8 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                       counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc,
                       place="preferred" if preferred_only else "", hidden=hidden,
                       preferred_ids=preferred_ids, preferred=loc.preferred,
-                      allow_remote=loc.allow_remote,
+                      allow_remote=loc.allow_remote
+                      and not any(locations.is_remote(x) for x in loc.preferred),
                       stale=pipeline.rescore_candidates(conn, stale_hash=h) if h else 0)
 
     @app.post("/postings/{pid}/triage")

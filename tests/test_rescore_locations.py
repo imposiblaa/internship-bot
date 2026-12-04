@@ -157,7 +157,7 @@ def test_inbox_preferred_locations_filter(client):
     assert "Job 1 Intern" in html and "Job 3 Intern" in html and "Job 4 Intern" in html
     assert "Job 2 Intern" not in html and "Job 5 Intern" not in html
     assert "2 postings elsewhere hidden" in html
-    assert "Seattle, Redmond, Bellevue, Remote + remote" in html
+    assert "Seattle, Redmond, Bellevue, Remote" in html and "+ remote" not in html
 
 
 def test_inbox_filter_counts_remote_only_when_allowed(data, client):

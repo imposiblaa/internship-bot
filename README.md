@@ -72,6 +72,18 @@ autofill pass 1 (below).
   to score, or no scoring), shows its phase while it runs, and the last run's result
   afterwards. Only one run at a time: the app, the schedule and `internbot run` share a
   lock (`data/.run.lock`).
+- **Settings > Re-score all** queues every active scored posting again (not ones you
+  applied to or skipped) and starts a scoring run, after a confirm that says how many
+  Claude calls it means. Each run scores up to the cap (or the max you set); later runs
+  finish the rest, highest old scores first, and old scores stay up until replaced.
+  CLI: `internbot run --rescore`. Each score remembers the profile/preferences it was made
+  with, so the Inbox and Settings say when scores predate a change (scores made before
+  this feature have no record, so they don't trigger that hint).
+- **Inbox > In my preferred locations** shows only postings with a location matching
+  `locations.preferred` (remote counts when `allow_remote` is on). Matching is in code and
+  forgiving: case, punctuation, state codes vs names (`Seattle, WA` = `Seattle,
+  Washington`), zip codes. It's a view filter only; the default view shows everything,
+  with a "preferred location" tag on the ones that match.
 - **Status > Schedule**: on/off, first run time and 1–4 runs a day (evenly spaced). Saved
   in `data/schedule.json`, so it survives container updates and overrides
   `INTERNBOT_RUN_AT`; the scheduler re-reads it every 30 seconds, no restart needed.
@@ -210,7 +222,7 @@ data/tracker.db         postings, scores, triage, applications, questions (SQLit
 internbot init                    # create data/ with example files (never overwrites)
 internbot validate                # check YAML + answers, list missing profile fields
 internbot serve [--port 8000] [--no-scheduler]   # Answer Studio + scheduled runs
-internbot run [--no-score] [--max N] [--refilter] [--no-fetch]
+internbot run [--no-score] [--max N] [--refilter] [--rescore] [--no-fetch]
 internbot inbox [--lane strong|stretch|skip] [-n 25]
 internbot status [-n 10]                         # runs, failing sources, backlog, deadlines
 internbot daemon [--at 07:00] [--run-now]        # scheduled runs only, no web app
