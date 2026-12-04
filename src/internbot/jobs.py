@@ -173,13 +173,16 @@ class RunManager:
         return self.current is not None
 
     def start(self, *, max_score: int | None = None, score: bool = True,
-              trigger: str = "manual") -> RunState:
+              trigger: str = "manual", rescore: bool = False) -> RunState:
         """Start a run in a background thread. Raises RunBusy if one is going."""
         with self._mu:
             if self.current is not None:
                 raise RunBusy("a discovery run is already in progress")
-            state = RunState(trigger=trigger, started_at=datetime.now().astimezone(),
-                             options={"max": max_score, "score": score}, phase="starting")
+            # Re-score all skips the fetch: it's about the postings already here.
+            state = RunState(trigger="re-score all" if rescore else trigger,
+                             started_at=datetime.now().astimezone(),
+                             options={"max": max_score, "score": score, "rescore": rescore,
+                                      "fetch": not rescore}, phase="starting")
             self.current = state
             self._thread = threading.Thread(target=self._run, args=(state,), daemon=True,
                                             name="discovery-run")
@@ -229,9 +232,11 @@ class RunManager:
                 conn = db.connect(self.root / "tracker.db")
                 try:
                     report = self.pipeline_fn(
-                        conn, interests, profile, fetch=True, score=state.options["score"],
-                        limit=state.options["max"], refilter=refilter_first, runner=self.runner,
-                        progress=lambda p: self._set_phase(state, p))
+                        conn, interests, profile, fetch=state.options.get("fetch", True),
+                        score=state.options["score"], limit=state.options["max"],
+                        refilter=refilter_first, runner=self.runner,
+                        progress=lambda p: self._set_phase(state, p),
+                        **({"rescore": True} if state.options.get("rescore") else {}))
                 finally:
                     conn.close()
                 state.lines = report.lines()

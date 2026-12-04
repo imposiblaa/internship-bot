@@ -39,8 +39,8 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import (adapt, adapt_guard, db, families, helpers, jobs, reminders, research, settings,
-               talking_points, tuning, workflow)
+from .. import (adapt, adapt_guard, db, families, helpers, jobs, pipeline, reminders, research,
+               settings, talking_points, tuning, workflow)
 from .. import status as status_mod
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
@@ -48,7 +48,7 @@ from ..config import ConfigError, load_interests, load_profile
 from ..library import Library, LibraryError
 from ..schemas.answer import word_count
 from ..schemas.score import lane_for
-from ..scoring import Runner, _run
+from ..scoring import Runner, _run, context_hash
 from ..suggest import suggest
 
 log = logging.getLogger(__name__)
@@ -767,8 +767,48 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             return f"{msg} Re-filter skipped until the other file is fixed: {e}"
 
     @app.get("/settings")
-    def settings_page(request: Request):
-        return render(request, "settings.html", **settings_ctx())
+    def settings_page(request: Request, conn: Conn):
+        return render(request, "settings.html", **settings_ctx(), **rescore_ctx(conn))
+
+    # --- Re-score all ----------------------------------------------------------------------
+    def current_hash() -> str | None:
+        try:
+            return context_hash(load_interests(root), load_profile(root))
+        except ConfigError:
+            return None
+
+    def rescore_ctx(conn: sqlite3.Connection, **kw) -> dict:
+        interests, _ = interests_or_none()
+        h = current_hash()
+        return {"rescore_n": pipeline.rescore_candidates(conn),
+                "rescore_stale": pipeline.rescore_candidates(conn, stale_hash=h) if h else 0,
+                "rescore_ok": h is not None,
+                "cap": interests.scoring.max_postings_per_run if interests else None,
+                "job": app_jobs.current, **kw}
+
+    @app.post("/rescore")
+    def rescore_all(request: Request, conn: Conn,
+                    max_: Annotated[str, Form(alias="max")] = ""):
+        try:
+            limit = int(max_) if max_.strip() else None
+            if limit is not None and not 1 <= limit <= 1000:
+                raise ValueError
+        except ValueError:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error="Max postings must be a number from 1 to 1000."))
+        if current_hash() is None:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error="Fix the settings files first."))
+        n = pipeline.rescore_candidates(conn)
+        try:
+            app_jobs.start(max_score=limit, rescore=True)
+        except jobs.RunBusy as e:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error=f"{e}; try again when it's done."))
+        return render(request, "_rescore.html", **rescore_ctx(conn, note=(
+            f"Started: {n} posting{'s' if n != 1 else ''} queued for re-scoring. Old scores stay "
+            "up until each new one lands; whatever this run doesn't reach is scored by the "
+            "next runs.")))
 
     @app.post("/settings/init")
     def settings_init(request: Request):
