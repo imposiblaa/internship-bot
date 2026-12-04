@@ -1,0 +1,23 @@
+<section class="card" id="rescore">
+  <h2>Re-score all</h2>
+  {% if note %}<p class="ok" role="status">{{ note }}</p>{% endif %}
+  {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  <p class="muted">Scores are made once, with the profile and preferences you had then (eligibility flags like
+    "graduation date outside window" come from that). After fixing your profile, re-score so every posting is judged again.
+    Postings you applied to or skipped are left alone.</p>
+  {% if rescore_stale %}<p class="warn" role="status"><strong>{{ rescore_stale }} posting{{ 's' if rescore_stale != 1 }}</strong> {{ 'were' if rescore_stale != 1 else 'was' }} scored before your latest profile or preference changes.</p>{% endif %}
+  {% if job %}
+  <p class="meta">A run is in progress{% if job.phase %} ({{ job.phase }}){% endif %}. See <a href="/status">Status</a>.</p>
+  {% elif not rescore_ok %}
+  <p class="meta">Fix the settings files above first.</p>
+  {% elif not rescore_n %}
+  <p class="meta">Nothing to re-score yet.</p>
+  {% else %}
+  <form hx-post="/rescore" hx-target="#rescore" hx-swap="outerHTML" hx-disabled-elt="find button" class="row"
+        hx-confirm="Re-score {{ rescore_n }} posting{{ 's' if rescore_n != 1 }}? This uses your Claude plan: about {{ rescore_n }} scoring calls in total, up to {{ cap }} in this run (or the max you set) and the rest in the next scheduled runs.">
+    <label>Max to score in this run <input name="max" type="number" min="1" max="1000" placeholder="{{ cap or '' }}" class="num-in"></label>
+    <button class="primary">Re-score {{ rescore_n }} posting{{ 's' if rescore_n != 1 }}</button>
+  </form>
+  <p class="meta">Uses Claude plan usage: one call per posting. Each run scores at most {{ cap }} (your cap); the rest are picked up by the next runs. Progress shows on <a href="/status">Status</a>.</p>
+  {% endif %}
+</section>

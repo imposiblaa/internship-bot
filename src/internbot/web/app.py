@@ -39,8 +39,8 @@ from fastapi.templating import Jinja2Templates
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from .. import (adapt, adapt_guard, db, families, helpers, jobs, reminders, research, settings,
-               talking_points, tuning, workflow)
+from .. import (adapt, adapt_guard, db, families, helpers, jobs, locations, pipeline, reminders,
+               research, settings, talking_points, tuning, workflow)
 from .. import status as status_mod
 from ..autofill.service import latest_resume
 from ..mcp_server import build_server
@@ -48,7 +48,7 @@ from ..config import ConfigError, load_interests, load_profile
 from ..library import Library, LibraryError
 from ..schemas.answer import word_count
 from ..schemas.score import lane_for
-from ..scoring import Runner, _run
+from ..scoring import Runner, _run, context_hash
 from ..suggest import suggest
 
 log = logging.getLogger(__name__)
@@ -226,12 +226,17 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         return RedirectResponse("/inbox")
 
     @app.get("/inbox")
-    def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT):
+    def inbox(request: Request, conn: Conn, limit: int = LANE_LIMIT, place: str = ""):
         interests, err = interests_or_none()
         if interests is None:
             return render(request, "error.html", message=err,
                           setup=bool(settings.missing(root)))
         sc = interests.scoring
+        loc = interests.locations
+        preferred_only = place == "preferred"
+
+        def is_preferred(r) -> bool:
+            return locations.matches(json.loads(r["locations"]), loc.preferred, loc.allow_remote)
         rows = conn.execute(
             """SELECT p.*, s.score, s.matched_interests, s.eligibility_flags, s.reason,
                       t.decision
@@ -241,7 +246,14 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
                ORDER BY s.score DESC, p.posted_at DESC, p.id""").fetchall()
         lanes = {"strong": [], "stretch": [], "later": []}
         near = []
+        preferred_ids: set[int] = set()
+        hidden = 0
         for r in rows:
+            if is_preferred(r):
+                preferred_ids.add(r["id"])
+            elif preferred_only:
+                hidden += 1
+                continue
             if r["decision"] == "later":
                 lanes["later"].append(r)
                 continue
@@ -255,8 +267,14 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
         y, w, _ = date.today().isocalendar()
         k = min(sc.near_miss_samples_per_week, len(near))
         near_sample = random.Random(f"{y}-W{w}").sample(near, k) if k else []
+        h = current_hash()
         return render(request, "inbox.html", lanes=lanes, near=near_sample, limit=limit,
-                      counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc)
+                      counts={k2: len(v) for k2, v in lanes.items()}, scoring=sc,
+                      place="preferred" if preferred_only else "", hidden=hidden,
+                      preferred_ids=preferred_ids, preferred=loc.preferred,
+                      allow_remote=loc.allow_remote
+                      and not any(locations.is_remote(x) for x in loc.preferred),
+                      stale=pipeline.rescore_candidates(conn, stale_hash=h) if h else 0)
 
     @app.post("/postings/{pid}/triage")
     def do_triage(request: Request, conn: Conn, pid: int,
@@ -767,8 +785,48 @@ def create_app(root: Path, *, scheduler: bool = False, run_at: str = "07:00",
             return f"{msg} Re-filter skipped until the other file is fixed: {e}"
 
     @app.get("/settings")
-    def settings_page(request: Request):
-        return render(request, "settings.html", **settings_ctx())
+    def settings_page(request: Request, conn: Conn):
+        return render(request, "settings.html", **settings_ctx(), **rescore_ctx(conn))
+
+    # --- Re-score all ----------------------------------------------------------------------
+    def current_hash() -> str | None:
+        try:
+            return context_hash(load_interests(root), load_profile(root))
+        except ConfigError:
+            return None
+
+    def rescore_ctx(conn: sqlite3.Connection, **kw) -> dict:
+        interests, _ = interests_or_none()
+        h = current_hash()
+        return {"rescore_n": pipeline.rescore_candidates(conn),
+                "rescore_stale": pipeline.rescore_candidates(conn, stale_hash=h) if h else 0,
+                "rescore_ok": h is not None,
+                "cap": interests.scoring.max_postings_per_run if interests else None,
+                "job": app_jobs.current, **kw}
+
+    @app.post("/rescore")
+    def rescore_all(request: Request, conn: Conn,
+                    max_: Annotated[str, Form(alias="max")] = ""):
+        try:
+            limit = int(max_) if max_.strip() else None
+            if limit is not None and not 1 <= limit <= 1000:
+                raise ValueError
+        except ValueError:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error="Max postings must be a number from 1 to 1000."))
+        if current_hash() is None:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error="Fix the settings files first."))
+        n = pipeline.rescore_candidates(conn)
+        try:
+            app_jobs.start(max_score=limit, rescore=True)
+        except jobs.RunBusy as e:
+            return render(request, "_rescore.html", **rescore_ctx(
+                conn, error=f"{e}; try again when it's done."))
+        return render(request, "_rescore.html", **rescore_ctx(conn, note=(
+            f"Started: {n} posting{'s' if n != 1 else ''} queued for re-scoring. Old scores stay "
+            "up until each new one lands; whatever this run doesn't reach is scored by the "
+            "next runs.")))
 
     @app.post("/settings/init")
     def settings_init(request: Request):

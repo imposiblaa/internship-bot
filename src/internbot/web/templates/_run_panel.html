@@ -4,7 +4,7 @@
   {% if job %}
   <p class="running"><span class="htmx-indicator htmx-request"></span><strong>Running</strong>
     ({{ job.trigger }}, started {{ job.started_at.strftime('%H:%M') }}){% if job.phase %}: {{ job.phase }}{% endif %}</p>
-  <p class="meta">Fetch, prefilter{% if job.options.score %}, then score up to {{ job.options.max or cap or 'the cap of' }} postings{% else %}; no scoring{% endif %}. You can leave this page; it keeps going.</p>
+  <p class="meta">{% if job.options.rescore %}Re-scoring with your current profile and preferences: up to {{ job.options.max or cap }} postings this run; the rest go in the next runs.{% else %}Fetch, prefilter{% if job.options.score %}, then score up to {{ job.options.max or cap or 'the cap of' }} postings{% else %}; no scoring{% endif %}.{% endif %} You can leave this page; it keeps going.</p>
   {% elif needs_setup %}
   <p class="muted">Set up your preferences first in <a href="/settings">Settings</a>.</p>
   {% else %}

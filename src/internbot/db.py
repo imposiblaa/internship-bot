@@ -215,6 +215,11 @@ MIGRATIONS = [
 
     ALTER TABLE scores ADD COLUMN with_description INTEGER;
     """,
+    # 5: which student context (profile + interests, as sent to Claude) a score was made
+    # with, so the app can say "your profile changed since these were scored".
+    """
+    ALTER TABLE scores ADD COLUMN context_hash TEXT;
+    """,
 ]
 
 
@@ -335,16 +340,18 @@ def record_fetch(conn: sqlite3.Connection, source: str, *, etag: str | None = No
 
 
 def save_score(conn: sqlite3.Connection, posting_id: int, s: PostingScore,
-               *, model: str | None, cost_usd: float | None) -> None:
+               *, model: str | None, cost_usd: float | None,
+               context_hash: str | None = None) -> None:
     with conn:
         conn.execute(
             """INSERT OR REPLACE INTO scores (posting_id, score, matched_interests,
-               eligibility_flags, reason, model, cost_usd, scored_at, with_description)
+               eligibility_flags, reason, model, cost_usd, scored_at, with_description,
+               context_hash)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?,
                        (SELECT description IS NOT NULL AND description != ''
-                        FROM postings WHERE id = ?))""",
+                        FROM postings WHERE id = ?), ?)""",
             (posting_id, s.score, json.dumps(s.matched_interests), json.dumps(s.eligibility_flags),
-             s.reason, model, cost_usd, now(), posting_id),
+             s.reason, model, cost_usd, now(), posting_id, context_hash),
         )
         conn.execute(
             "UPDATE postings SET stage = 'scored', score_attempts = score_attempts + 1 WHERE id = ?",

@@ -59,7 +59,8 @@ def cmd_validate(root: Path) -> int:
     return 0 if ok else 1
 
 
-def cmd_run(root: Path, *, fetch: bool, score: bool, limit: int | None, refilter: bool) -> int:
+def cmd_run(root: Path, *, fetch: bool, score: bool, limit: int | None, refilter: bool,
+            rescore: bool = False) -> int:
     try:
         profile, interests = load_profile(root), load_interests(root)
     except ConfigError as e:
@@ -72,7 +73,7 @@ def cmd_run(root: Path, *, fetch: bool, score: bool, limit: int | None, refilter
             conn = db.connect(root / "tracker.db")
             try:
                 report = pipeline.run(conn, interests, profile, fetch=fetch, score=score,
-                                      limit=limit, refilter=refilter)
+                                      limit=limit, refilter=refilter, rescore=rescore)
             finally:
                 conn.close()
     except RunBusy as e:
@@ -195,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max", type=int, default=None, help="max postings to score this run")
     r.add_argument("--refilter", action="store_true",
                    help="re-apply the prefilter to unscored postings (after editing interests.yaml)")
+    r.add_argument("--rescore", action="store_true",
+                   help="re-queue every active scored posting (not applied/skipped) for scoring, "
+                        "e.g. after fixing profile.yaml; --max / the cap still limit this run, "
+                        "later runs score the rest")
     i = sub.add_parser("inbox", help="print scored postings by lane")
     i.add_argument("--lane", choices=["strong", "stretch", "skip"], action="append")
     i.add_argument("-n", type=int, default=25, help="max per lane")
@@ -222,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_validate(root)
         case "run":
             return cmd_run(root, fetch=not args.no_fetch, score=not args.no_score,
-                           limit=args.max, refilter=args.refilter)
+                           limit=args.max, refilter=args.refilter, rescore=args.rescore)
         case "inbox":
             return cmd_inbox(root, lanes=args.lane or ["strong", "stretch"], limit=args.n)
         case "serve":
